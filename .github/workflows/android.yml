@@ -30,7 +30,7 @@ jobs:
         working-directory: Android/StreamTube-Android
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest --tests "com.streamtube.app.AppUpdaterTest" --tests "com.streamtube.app.LibraryDbTest" --tests "com.streamtube.app.LogicTest" --tests "com.streamtube.app.NewFeaturesTest" --tests "com.streamtube.app.ScreensTest" --tests "com.streamtube.app.AccountSyncTest" --tests "com.streamtube.app.LiveChatTest" --tests "com.streamtube.app.EndScreenTest" --no-daemon
+          ./gradlew testDebugUnitTest --tests "com.streamtube.app.AppUpdaterTest" --tests "com.streamtube.app.LibraryDbTest" --tests "com.streamtube.app.LogicTest" --tests "com.streamtube.app.NewFeaturesTest" --tests "com.streamtube.app.ScreensTest" --tests "com.streamtube.app.AccountSyncTest" --tests "com.streamtube.app.LiveChatTest" --tests "com.streamtube.app.EndScreenTest" --tests "com.streamtube.app.LocaleParseTest" --tests "com.streamtube.app.RotationExitTest" --no-daemon
 
       - name: Decode release keystore
         if: github.event_name != 'pull_request'

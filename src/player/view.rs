@@ -170,6 +170,46 @@ mod render_scale_tests {
     }
 }
 
+/// Whether a caption track's name still needs the app's "(auto-generated)" label.
+/// YouTube already puts the label, in the app's language, in the names it sends
+/// ("الإنجليزية (تم إنشاؤها تلقائياً)"). Looking only for the English "auto" added
+/// a second copy in every language whose word for it doesn't contain "auto".
+fn needs_auto_label(name: &str, lang: &str, label: &str) -> bool {
+    let name_lc = name.to_lowercase();
+    let label_text = label
+        .trim()
+        .trim_matches(|c| matches!(c, '(' | ')' | '（' | '）'))
+        .trim()
+        .to_lowercase();
+    if name_lc.contains("auto") || (!label_text.is_empty() && name_lc.contains(&label_text)) {
+        return false;
+    }
+    // yt-dlp calls its original ASR track "English (Original)": no label yet.
+    // Any other name ending in a parenthesis already has YouTube's own label.
+    lang.ends_with("-orig") || !name.trim_end().ends_with([')', '）'])
+}
+
+#[cfg(test)]
+mod auto_label_tests {
+    use super::needs_auto_label;
+
+    #[::core::prelude::v1::test]
+    fn does_not_repeat_the_label_youtube_already_localized() {
+        // Arabic: the name from YouTube already carries the app's own wording.
+        assert!(!needs_auto_label("الإنجليزية (تم إنشاؤها تلقائياً)", "en", " (تم إنشاؤها تلقائياً)"));
+        // A wording that differs from the app's is still recognised by its parenthesis.
+        assert!(!needs_auto_label("английский (создано автоматически)", "en", " (автоматически создано)"));
+        assert!(!needs_auto_label("English (auto-generated)", "en", " (auto-generated)"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn adds_the_label_when_the_name_has_none() {
+        assert!(needs_auto_label("French", "fr", " (auto-generated)"));
+        assert!(needs_auto_label("English (Original)", "en-orig", " (auto-generated)"));
+        assert!(needs_auto_label("", "en", " (auto-generated)"));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     Main,
@@ -307,6 +347,19 @@ impl PlayerView {
         (dx / w).clamp(0.0, 1.0)
     }
 
+    /// The seek bar and a margin above it: the pointer there previews a seek,
+    /// and a press there starts one. In the mini player this is the only way to
+    /// seek, since its strip has no handler of its own. An unpainted bar (no
+    /// size yet) is no target.
+    fn over_seek_bar(sb: Bounds<Pixels>, position: Point<Pixels>) -> bool {
+        sb.size.width > px(0.)
+            && sb.size.height > px(0.)
+            && position.y >= sb.origin.y - px(12.)
+            && position.y <= sb.origin.y + sb.size.height + px(8.)
+            && position.x >= sb.origin.x
+            && position.x <= sb.origin.x + sb.size.width
+    }
+
     fn controls_visible(&self, paused: bool) -> bool {
         paused || self.menu.is_some() || self.drag_seek.is_some() || Instant::now() < self.show_until
     }
@@ -326,6 +379,32 @@ impl PlayerView {
             self.player.update(cx, |p, _| p.end_boost());
             cx.notify();
         }
+    }
+}
+
+#[cfg(test)]
+mod seek_zone_tests {
+    use super::PlayerView;
+    use gpui_kit::{Bounds, point, px, size};
+
+    #[::core::prelude::v1::test]
+    fn a_press_seeks_on_the_bar_and_in_a_margin_above_it() {
+        // the mini player's strip: 3px tall at the bottom of its view
+        let bar = Bounds { origin: point(px(10.), px(97.)), size: size(px(200.), px(3.)) };
+        // on the strip itself
+        assert!(PlayerView::over_seek_bar(bar, point(px(100.), px(98.))));
+        // up to 12px above it: the thin strip stays easy to hit
+        assert!(PlayerView::over_seek_bar(bar, point(px(100.), px(85.5))));
+        assert!(!PlayerView::over_seek_bar(bar, point(px(100.), px(84.5))));
+        // beside the strip: a click here still expands the mini player
+        assert!(!PlayerView::over_seek_bar(bar, point(px(5.), px(98.))));
+        assert!(!PlayerView::over_seek_bar(bar, point(px(215.), px(98.))));
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_unpainted_bar_is_no_target() {
+        // until the strip is first drawn its bounds are unknown
+        assert!(!PlayerView::over_seek_bar(Bounds::default(), point(px(0.), px(0.))));
     }
 }
 
@@ -515,7 +594,8 @@ impl Render for PlayerView {
             .overflow_hidden()
             .when(mini, |d| d.rounded_t(radius))
             .when(round_all, |d| d.rounded_xl())
-            .when(self.drag_seek.is_some(), |d| d.cursor_pointer())
+            // the mini player's progress strip is a seek bar: a pointer over it seeks
+            .when(self.drag_seek.is_some() || (mini && self.hover_frac.is_some()), |d| d.cursor_pointer())
             .bg(black())
             .child({
                 let cell = self.root_bounds.clone();
@@ -563,22 +643,17 @@ impl Render for PlayerView {
                     let f = Self::frac_in(this.vol_bounds.get(), ev.position.x);
                     this.player.update(cx, |p, _| p.set_volume_live(f as f64 * 100.0));
                 } else {
-                    let sb = this.seek_bounds.get();
-                    let near = ev.position.y >= sb.origin.y - px(12.) && ev.position.y <= sb.origin.y + sb.size.height + px(8.);
-                    this.hover_frac = if near && ev.position.x >= sb.origin.x && ev.position.x <= sb.origin.x + sb.size.width {
-                        Some(Self::frac_in(sb, ev.position.x))
-                    } else {
-                        None
-                    };
+                    this.hover_frac = Self::over_seek_bar(this.seek_bounds.get(), ev.position).then(|| Self::frac_in(this.seek_bounds.get(), ev.position.x));
                 }
                 this.poke(cx);
             }))
             // a press anywhere the seek preview shows (just above/below the
-            // thin bar) seeks there, the same as pressing the bar itself
+            // thin bar) seeks there, the same as pressing the bar itself. The
+            // mini player's strip has no handler of its own: it seeks this way (#475)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                    if this.mini || this.drag_seek.is_some() || this.hover_frac.is_none() {
+                    if this.drag_seek.is_some() || !Self::over_seek_bar(this.seek_bounds.get(), ev.position) {
                         return;
                     }
                     let f = Self::frac_in(this.seek_bounds.get(), ev.position.x);
@@ -1588,16 +1663,22 @@ impl PlayerView {
                         ),
                     )
             })
-            .child(
+            .child({
+                // The strip is the mini player's seek bar: it is measured like the
+                // main one, so a press or drag there seeks, and it grows under the
+                // pointer (#475).
+                let active = self.drag_seek.is_some() || self.hover_frac.is_some();
+                let seek_b = self.seek_bounds.clone();
                 div()
                     .absolute()
                     .bottom_0()
                     .left_0()
                     .w_full()
-                    .h(px(3.))
+                    .h(px(if active { 5. } else { 3. }))
                     .bg(hsla(0., 0., 1., 0.2))
-                    .child(div().h_full().w(relative(frac)).bg(pal(cx).accent)),
-            )
+                    .child(canvas(move |b, _, _| seek_b.set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(div().h_full().w(relative(frac)).bg(pal(cx).accent))
+            })
     }
 
     fn render_controls(&mut self, time: f64, duration: f64, ui: UiState, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2438,6 +2519,7 @@ impl PlayerView {
             Menu::Captions => {
                 let cur = pl.caption;
                 let tracks = pl.streams.as_ref().map(|s| s.captions.clone()).unwrap_or_default();
+                let auto_label = translate(" (auto-generated)");
                 panel = panel
                     .child(header("Subtitles/CC", Menu::Main, cx))
                     .child(row("cap-opts".into(), Some("settings"), translate("Options").into(), Some(String::new()), false).on_click(cx.listener(|t, _, _, cx| {
@@ -2452,7 +2534,7 @@ impl PlayerView {
                 );
                 for (i, c) in tracks.iter().enumerate() {
                     panel = panel.child(
-                        row(SharedString::from(format!("cap-{i}")), None, format!("{}{}", c.name, if c.auto && !c.name.contains("auto") { translate(" (auto-generated)") } else { "" }), None, cur == Some(i))
+                        row(SharedString::from(format!("cap-{i}")), None, format!("{}{}", c.name, if c.auto && needs_auto_label(&c.name, &c.lang, auto_label) { auto_label } else { "" }), None, cur == Some(i))
                             .on_click(cx.listener(move |t, _, _, cx| {
                                 t.menu = None;
                                 t.player.update(cx, |p, cx| p.set_caption(Some(i), cx));

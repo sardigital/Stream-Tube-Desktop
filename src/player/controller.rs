@@ -68,6 +68,9 @@ pub struct Player {
     in_pip: bool,
     /// the main window is minimized or hidden in the tray (see `set_window_hidden`)
     window_hidden: bool,
+    /// Bumped on every minimize/restore, so a pending "stop decoding" timer of an
+    /// earlier minimize does nothing.
+    hide_generation: u64,
     pub init_error: Option<String>,
     pub video: Option<VideoItem>,
     pub streams: Option<Arc<StreamInfo>>,
@@ -290,6 +293,7 @@ impl Player {
             foreground: true,
             in_pip: false,
             window_hidden: false,
+            hide_generation: 0,
             init_error: None,
             video: None,
             streams: None,
@@ -411,11 +415,33 @@ impl Player {
 
     /// Background play with the window minimized or in the tray: audio goes on,
     /// video decoding stops until the window is back.
+    /// Decoding stops only after the window has stayed hidden for a while:
+    /// turning video back on makes mpv refetch and rebuffer it, so a quick
+    /// minimize and restore would otherwise stall on a black picture (#427).
     pub(crate) fn set_window_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
-        if self.window_hidden != hidden {
-            self.window_hidden = hidden;
-            self.update_video_output(cx);
+        const STOP_VIDEO_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
+        self.hide_generation = self.hide_generation.wrapping_add(1);
+        if !hidden {
+            if self.window_hidden {
+                self.window_hidden = false;
+                self.update_video_output(cx);
+            }
+            return;
         }
+        if self.window_hidden {
+            return;
+        }
+        let generation = self.hide_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STOP_VIDEO_AFTER).await;
+            let _ = this.update(cx, |p, cx| {
+                if p.hide_generation == generation && !p.window_hidden {
+                    p.window_hidden = true;
+                    p.update_video_output(cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn update_video_output(&mut self, cx: &mut Context<Self>) {

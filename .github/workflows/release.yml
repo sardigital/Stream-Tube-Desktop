@@ -5,7 +5,7 @@ name: Release
 # for each file. Publishing the draft is left to a maintainer; once published,
 # immutable releases keep the files from being changed.
 #
-# Start it by pushing a version tag (git tag v1.0.5 && git push origin v1.0.5)
+# Start it by pushing a version tag (git tag v1.0.6 && git push origin v1.0.6)
 # or from the Actions tab, choosing the tag under "Use workflow from".
 
 on:

@@ -116,6 +116,7 @@ data class AppSettings(
     val rotateToFullscreen: Boolean = true,
     val controlsTimeoutSec: Int = 3,
     val showTitleInPlayer: Boolean = true,
+    val miniPlayerStyle: String = "classic",
     // Swipe controls
     val swipeBrightness: Boolean = true,
     val swipeVolume: Boolean = true,
@@ -214,6 +215,7 @@ object K {
     val rotateToFullscreen = booleanPreferencesKey("rotate_fullscreen")
     val controlsTimeoutSec = intPreferencesKey("controls_timeout")
     val showTitleInPlayer = booleanPreferencesKey("show_title_player")
+    val miniPlayerStyle = stringPreferencesKey("mini_player_style")
     val swipeBrightness = booleanPreferencesKey("swipe_brightness")
     val swipeVolume = booleanPreferencesKey("swipe_volume")
     val swipeToDismissFullscreen = booleanPreferencesKey("swipe_dismiss_fullscreen")
@@ -316,6 +318,7 @@ fun Preferences.toSettings(): AppSettings {
         rotateToFullscreen = this[K.rotateToFullscreen] ?: d.rotateToFullscreen,
         controlsTimeoutSec = this[K.controlsTimeoutSec] ?: d.controlsTimeoutSec,
         showTitleInPlayer = this[K.showTitleInPlayer] ?: d.showTitleInPlayer,
+        miniPlayerStyle = this[K.miniPlayerStyle] ?: d.miniPlayerStyle,
         swipeBrightness = this[K.swipeBrightness] ?: d.swipeBrightness,
         swipeVolume = this[K.swipeVolume] ?: d.swipeVolume,
         swipeToDismissFullscreen = this[K.swipeToDismissFullscreen] ?: d.swipeToDismissFullscreen,

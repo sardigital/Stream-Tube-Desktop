@@ -621,7 +621,9 @@ fn sign_in_window(exe: &std::path::Path, profile: &std::path::Path, cancel: &Ato
             break Err(anyhow!("cancelled"));
         }
         let signed_in = profile_has_login(profile);
-        if signed_in {
+        // On Windows, Chromium locks Default/Network/Cookies exclusively while running (#348),
+        // so fall back to detecting that the empty sign-in profile has reached youtube.com.
+        if signed_in || profile_reached_youtube(profile) {
             ready.store(true, Ordering::Relaxed);
             if confirmed.load(Ordering::Relaxed) {
                 break Ok(());
@@ -640,14 +642,14 @@ fn sign_in_window(exe: &std::path::Path, profile: &std::path::Path, cancel: &Ato
                     continue;
                 }
                 // closing the window after signing in is as good as confirming
-                break if signed_in || profile_has_login(profile) {
+                break if signed_in || wait_for_profile_login(profile) {
                     Ok(())
                 } else {
                     Err(anyhow!("The browser was closed before sign-in finished."))
                 };
             }
         } else if !profile_in_use(profile) {
-            break if signed_in || profile_has_login(profile) {
+            break if signed_in || wait_for_profile_login(profile) {
                 Ok(())
             } else {
                 Err(anyhow!("The browser was closed before sign-in finished."))
@@ -659,6 +661,12 @@ fn sign_in_window(exe: &std::path::Path, profile: &std::path::Path, cancel: &Ato
     };
     if !detached {
         close_gracefully(&mut child);
+        wait_for_profile_release(profile);
+    }
+    // youtube.com can open without a signed-in account, so check the real cookies once the
+    // browser has let go of them.
+    if result.is_ok() && !profile_in_use(profile) && !wait_for_profile_login(profile) {
+        return Err(anyhow!("YouTube opened without a signed-in account. Sign in to Google in the browser window, then try again."));
     }
     result
 }
@@ -699,6 +707,61 @@ fn wait_for_browser_exit(child: &mut std::process::Child) {
     }
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Waits briefly for Chromium's background/network subprocesses to release the profile
+/// lock after the main browser window closes, so cookies are flushed and readable.
+fn wait_for_profile_release(profile: &std::path::Path) {
+    for _ in 0..35 {
+        if !profile_in_use(profile) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// Retries reading the cookie store briefly after browser exit while the Network Service
+/// finishes flushing and unlocking `Default/Network/Cookies`.
+fn wait_for_profile_login(profile: &std::path::Path) -> bool {
+    for i in 0..15 {
+        if profile_has_login(profile) {
+            return true;
+        }
+        if i + 1 < 15 {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+    false
+}
+
+/// Whether the temporary sign-in profile has landed on `https://www.youtube.com/`.
+///
+/// The browser starts on `accounts.google.com/ServiceLogin` in an empty profile and only
+/// navigates to `www.youtube.com` once sign-in redirects there. Unlike `Cookies`, these
+/// storage markers remain readable on Windows while the browser is open (#348).
+fn profile_reached_youtube(profile: &std::path::Path) -> bool {
+    if profile.join("Default/IndexedDB/https_www.youtube.com_0.indexeddb.leveldb").is_dir() {
+        return true;
+    }
+    let sw_dir = profile.join("Default/Service Worker/Database");
+    let Ok(entries) = std::fs::read_dir(sw_dir) else { return false };
+    const NEEDLE: &[u8] = b"https://www.youtube.com/";
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name == "LOCK" {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            continue;
+        }
+        if let Ok(bytes) = std::fs::read(entry.path())
+            && bytes.windows(NEEDLE.len()).any(|w| w == NEEDLE)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether the profile's cookie store holds a signed-in YouTube session. Only the
@@ -779,7 +842,46 @@ mod sign_in_cookie_tests {
         assert!(!super::cookie_names_signed_in(&names(&["SAPISID", "SID"])));
         assert!(!super::cookie_names_signed_in(&names(&["LOGIN_INFO", "PREF", "VISITOR_INFO1_LIVE"])));
     }
-}
+
+    #[test]
+    fn detects_youtube_navigation_in_profile_markers() {
+        let base = std::env::temp_dir().join(format!("st-yt-marker-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(!super::profile_reached_youtube(&base));
+
+        // Service Worker database referencing YouTube
+        let sw = base.join("Default/Service Worker/Database");
+        std::fs::create_dir_all(&sw).unwrap();
+        std::fs::write(sw.join("000003.log"), b"origin: https://accounts.google.com/").unwrap();
+        assert!(!super::profile_reached_youtube(&base));
+        std::fs::write(sw.join("000004.log"), b"scope: https://www.youtube.com/sw.js").unwrap();
+        assert!(super::profile_reached_youtube(&base));
+        let _ = std::fs::remove_dir_all(&sw);
+        assert!(!super::profile_reached_youtube(&base));
+
+        // IndexedDB directory for www.youtube.com
+        std::fs::create_dir_all(base.join("Default/IndexedDB/https_www.youtube.com_0.indexeddb.leveldb")).unwrap();
+        assert!(super::profile_reached_youtube(&base));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reads_signed_in_cookie_names_from_temp_profile() {
+        let base = std::env::temp_dir().join(format!("st-cookies-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+        let net = base.join("Default/Network");
+        std::fs::create_dir_all(&net).unwrap();
+        let db = rusqlite::Connection::open(net.join("Cookies")).unwrap();
+        db.execute("CREATE TABLE cookies (host_key TEXT, name TEXT)", []).unwrap();
+        db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'PREF')", []).unwrap();
+        assert!(!super::profile_has_login(&base));
+        db.execute("INSERT INTO cookies VALUES ('.youtube.com', 'LOGIN_INFO')", []).unwrap();
+        db.execute("INSERT INTO cookies VALUES ('.youtube.com', '__Secure-3PAPISID')", []).unwrap();
+        db.execute("INSERT INTO cookies VALUES ('.youtube.com', '__Secure-3PSID')", []).unwrap();
+        drop(db);
+        assert!(super::profile_has_login(&base));
+        let _ = std::fs::remove_dir_all(&base);
+    }}
 
 /// Reads a Netscape-format cookies.txt (as saved by "Get cookies.txt" style
 /// browser extensions) and connects with its youtube.com cookies.

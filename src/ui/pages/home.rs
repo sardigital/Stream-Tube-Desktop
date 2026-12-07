@@ -192,7 +192,10 @@ fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: 
         cards.push(index);
     }
 
-    let split = cards.len().min(12);
+    // about 12 cards before the Shorts shelf, in whole rows: 12 leaves a ragged
+    // third row at 5 or 7 columns (#480)
+    let columns = columns.max(1);
+    let split = cards.len().min(12usize.div_ceil(columns) * columns);
     let (first, rest) = cards.split_at(split);
     let mut rows = Vec::new();
     for (index, row) in first.chunks(columns).enumerate() {

@@ -1,6 +1,6 @@
 [package]
 name = "streamtube"
-version = "1.0.5"
+version = "1.0.6"
 edition = "2024"
 description = "A YouTube desktop client in Rust + GPUI with SponsorBlock, DeArrow, RYD, local subscriptions & more"
 license = "MIT"

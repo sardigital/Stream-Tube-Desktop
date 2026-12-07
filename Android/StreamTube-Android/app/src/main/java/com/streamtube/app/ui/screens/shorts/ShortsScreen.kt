@@ -569,6 +569,7 @@ private fun ShortsComments(c: AppContainer, video: VideoItem, onDismiss: () -> U
             onLink = onLink,
             modifier = Modifier.fillMaxSize(),
             onSignIn = { onDismiss(); actions.openAccount() },
+            creatorAvatar = c.youtube.cachedDetails(video.id)?.channelAvatar ?: video.channelAvatar,
         )
     }
 }

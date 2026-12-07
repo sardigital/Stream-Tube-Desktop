@@ -34,21 +34,46 @@ class LiveChatController(
     private val _state = MutableStateFlow(LiveChatState())
     val state: StateFlow<LiveChatState> = _state.asStateFlow()
     private var tokens: ChatTokens? = null
+    private var sendParams: String? = null
     private var job: Job? = null
 
     fun start() {
         job?.cancel()
         job = scope.launch {
             try {
-                val t = tokens ?: LiveChat.tokens(videoId).also { tokens = it }
+                var auth = c.account.webAuth()
+                val t = tokens ?: run {
+                    val fetched = try {
+                        LiveChat.tokens(videoId, auth)
+                    } catch (e: com.streamtube.app.data.innertube.InnerTube.ApiException) {
+                        if (auth != null && (e.status == 400 || e.status == 401 || e.status == 403)) {
+                            auth = null
+                            LiveChat.tokens(videoId)
+                        } else throw e
+                    }
+                    fetched.also { tokens = it }
+                }
                 if (t == null) { _state.update { it.copy(loading = false, unavailable = true) }; return@launch }
+                t.sendParams?.let { sendParams = it }
                 var token: String? = if (_state.value.top) t.top else t.all
                 var failures = 0
                 while (token != null) {
-                    val batch = try { LiveChat.poll(token).also { failures = 0 } } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                    val batch = try {
+                        LiveChat.poll(token, auth).also { failures = 0 }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: com.streamtube.app.data.innertube.InnerTube.ApiException) {
+                        if (auth != null && (e.status == 400 || e.status == 401 || e.status == 403)) {
+                            auth = null
+                            continue
+                        }
+                        if (++failures >= 4) throw e
+                        delay(3000L * failures); continue
+                    } catch (e: Exception) {
                         if (++failures >= 4) throw e
                         delay(3000L * failures); continue
                     }
+                    batch.sendParams?.let { sendParams = it }
                     if (batch.messages.isNotEmpty()) _state.update { s ->
                         val seen = s.messages.mapTo(HashSet()) { it.id }
                         s.copy(messages = (s.messages + batch.messages.filter { it.id.isEmpty() || seen.add(it.id) }).takeLast(MAX), loading = false, error = null)
@@ -79,7 +104,7 @@ class LiveChatController(
         if (!channelId.startsWith("UC")) return "Couldn't find the stream's channel"
         _state.update { it.copy(sending = true) }
         return try {
-            c.account.sendLiveChat(channelId, videoId, text.trim()); null
+            c.account.sendLiveChat(channelId, videoId, text.trim(), sendParams); null
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             e.message?.takeIf { it.length < 200 } ?: describe(e)
         } finally {
