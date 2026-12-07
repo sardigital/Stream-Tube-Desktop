@@ -5,6 +5,7 @@
 //! in `api/`.
 
 use anyhow::{anyhow, Context, Result};
+use minimp3::{Decoder as Mp3Decoder, Error as Mp3Error};
 use serde::Deserialize;
 use std::time::{Duration, Instant};
 
@@ -499,7 +500,7 @@ fn translate_openai(video_id: &str, reslang: &str) -> Result<String> {
     for (i, seg) in segments.iter().enumerate() {
         let wav = speech(&base, &auth, &s.vot_openai_tts_model, &s.vot_openai_voice, &translated[i])
             .with_context(|| format!("speech synthesis failed for segment {i}"))?;
-        let w = parse_wav(&wav).with_context(|| format!("bad wav for segment {i}"))?;
+        let w = decode_audio(&wav).with_context(|| format!("bad audio for segment {i}"))?;
         sample_rate = w.sample_rate;
         placed.push((seg.0, seg.1, w.pcm, w.sample_rate));
     }
@@ -881,6 +882,48 @@ fn looks_like_media(head: &[u8]) -> bool {
 struct WavData {
     sample_rate: u32,
     pcm: Vec<i16>,
+}
+
+/// Декодирует ответ TTS-сервиса: RIFF/WAVE (parse_wav) или MP3 (minimp3 —
+/// сервисы F5-TTS отдают mp3 независимо от response_format).
+/// Выход моно: стерео усредняется в моно.
+fn decode_audio(b: &[u8]) -> Result<WavData> {
+    if b.len() >= 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WAVE" {
+        return parse_wav(b);
+    }
+    let is_mp3 = b.len() > 4
+        && (&b[0..3] == b"ID3" || (b[0] == 0xFF && (b[1] & 0xE0) == 0xE0));
+    if is_mp3 {
+        use std::io::Cursor;
+        let mut dec = Mp3Decoder::new(Cursor::new(b));
+        let mut mono: Vec<i16> = Vec::new();
+        let mut sample_rate = 0i32;
+        loop {
+            match dec.next_frame() {
+                Ok(frame) => {
+                    sample_rate = frame.sample_rate;
+                    let ch = frame.channels as usize;
+                    if ch <= 1 {
+                        mono.extend_from_slice(&frame.data);
+                    } else {
+                        for s in frame.data.chunks(ch) {
+                            let sum: i32 = s.iter().map(|x| *x as i32).sum();
+                            mono.push((sum / ch as i32) as i16);
+                        }
+                    }
+                }
+                Err(minimp3::Error::Eof) => break,
+                Err(e) => return Err(anyhow!("mp3 decode: {e}")),
+            }
+        }
+        if mono.is_empty() {
+            return Err(anyhow!("mp3 decode produced no samples"));
+        }
+        return Ok(WavData { sample_rate: sample_rate as u32, pcm: mono });
+    }
+    // сигнатуры для диагностики
+    let head: String = b.iter().take(16).map(|x| format!("{x:02x} ")).collect();
+    Err(anyhow!("unsupported audio format (head {head})"))
 }
 
 /// Minimal RIFF/WAVE parser: finds "fmt " and "data", returns mono-ified PCM16.
