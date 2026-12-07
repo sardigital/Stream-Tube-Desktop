@@ -501,20 +501,30 @@ fn translate_openai(video_id: &str, reslang: &str) -> Result<String> {
             .with_context(|| format!("speech synthesis failed for segment {i}"))?;
         let w = parse_wav(&wav).with_context(|| format!("bad wav for segment {i}"))?;
         sample_rate = w.sample_rate;
-        placed.push((seg.0, seg.1, fit_slot(&w.pcm, slot_samples(seg.0, seg.1, w.sample_rate)), w.sample_rate));
+        placed.push((seg.0, seg.1, w.pcm, w.sample_rate));
     }
 
-    // 5. Assemble the canvas (mono PCM16 at the TTS sample rate)
+    // 5. Assemble the canvas (mono PCM16 at the TTS sample rate).
+    //    Слот сегмента — до НАЧАЛА следующего: пауза оригинала отдаётся
+    //    переводу, темп выравнивается без рывков.
     let duration = segments.last().map(|s| s.1).unwrap_or(0.0) + 1.0;
     let mut canvas = vec![0i16; (duration * sample_rate as f64) as usize];
-    for (start, _end, pcm, sr) in &placed {
+    for (i, (start, _end, pcm, sr)) in placed.iter().enumerate() {
         if *sr != sample_rate {
             continue; // mixed rates are not expected from one provider
         }
+        let avail = if i + 1 < placed.len() {
+            let next_start = placed[i + 1].0;
+            let slot = (next_start - start).max(0.2);
+            (slot * sample_rate as f64) as usize
+        } else {
+            ((duration - start).max(0.5) * sample_rate as f64) as usize
+        };
+        let fitted = fit_segment(pcm, avail, *sr);
         let offset = (*start * sample_rate as f64) as usize;
         if offset < canvas.len() {
-            let end = (offset + pcm.len()).min(canvas.len());
-            canvas[offset..end].copy_from_slice(&pcm[..end - offset]);
+            let end = (offset + fitted.len()).min(canvas.len());
+            canvas[offset..end].copy_from_slice(&fitted[..end - offset]);
         }
     }
 
@@ -854,6 +864,20 @@ fn speech(base: &str, auth: &str, model: &str, voice: &str, text: &str) -> Resul
     r.body_mut().read_to_vec().context("speech read failed")
 }
 
+/// Плозибельная медиа-подпись скачанного файла: webm/matroska, mp4, mpeg-ts,
+/// ogg, mp3. Всё прочее (HTML-страницы ошибок, JSON) — не медиа.
+fn looks_like_media(head: &[u8]) -> bool {
+    if head.len() < 12 {
+        return false;
+    }
+    let webm = head[0..4] == [0x1A, 0x45, 0xDF, 0xA3];
+    let mp4 = &head[4..8] == b"ftyp" || &head[4..8] == b"styp";
+    let ts = head.len() > 188 && head[0] == 0x47 && head[188] == 0x47;
+    let ogg = &head[0..4] == b"OggS";
+    let mp3 = &head[0..3] == b"ID3" || (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0);
+    webm || mp4 || ts || ogg || mp3
+}
+
 struct WavData {
     sample_rate: u32,
     pcm: Vec<i16>,
@@ -932,36 +956,121 @@ fn slot_samples(start: f64, end: f64, rate: u32) -> usize {
     ((end - start).max(0.0) * rate as f64) as usize
 }
 
-/// Плозибельная медиа-подпись скачанного файла: webm/matroska, mp4, mpeg-ts,
-/// ogg, mp3. Всё прочее (HTML-страницы ошибок, JSON) — не медиа.
-fn looks_like_media(head: &[u8]) -> bool {
-    if head.len() < 12 {
-        return false;
+/// Pitch-preserving time-stretch (OLA): меняет длительность, сохраняя высоту
+/// голоса (в отличие от линейной интерполяции — «эффект бурундука»).
+/// ratio > 1 — сжать (выход короче), < 1 — растянуть.
+fn time_stretch(pcm: &[i16], ratio: f64, sample_rate: u32) -> Vec<i16> {
+    if ratio <= 0.05 || (ratio - 1.0).abs() < 0.02 || pcm.len() < 1024 {
+        return pcm.to_vec();
     }
-    let webm = head[0..4] == [0x1A, 0x45, 0xDF, 0xA3];
-    let mp4 = &head[4..8] == b"ftyp" || &head[4..8] == b"styp";
-    let ts = head.len() > 188 && head[0] == 0x47 && head[188] == 0x47; // MPEG-TS: 0x47 каждые 188 байт
-    let ogg = &head[0..4] == b"OggS";
-    let mp3 = &head[0..3] == b"ID3" || (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0);
-    webm || mp4 || ts || ogg || mp3
+    let sr = sample_rate as usize;
+    let frame = sr * 40 / 1000; // 40 мс
+    let hop_out = frame / 2; // 50% перекрытие
+    let hop_in = ((hop_out as f64) * ratio).round() as usize;
+    if hop_in == 0 || frame < 4 {
+        return pcm.to_vec();
+    }
+    // окно Ханна для кроссфейда между перекрывающимися фреймами
+    let win: Vec<f32> = (0..frame)
+        .map(|i| 0.5 - 0.5 * (2.0 * std::f32::consts::PI * i as f32 / frame as f32).cos())
+        .collect();
+    let mut out = vec![0f32; pcm.len() + frame * 2];
+    let mut out_pos = 0usize;
+    let mut in_pos = 0usize;
+    while in_pos + frame < pcm.len() && out_pos + frame < out.len() {
+        for i in 0..frame {
+            let s = pcm[in_pos + i] as f32 * win[i];
+            let o = out_pos + i;
+            out[o] += s;
+        }
+        out_pos += hop_out;
+        in_pos += hop_in;
+    }
+    let written = out_pos + frame;
+    let out: Vec<i16> = out[..written.min(out.len())]
+        .iter()
+        .map(|s| s.clamp(-32767.0, 32767.0) as i16)
+        .collect();
+    out
 }
 
-/// Fits the synthesized audio into the original slot: trims past 130%, simple
-/// linear compression when slightly longer, passes through otherwise.
-fn fit_slot(pcm: &[i16], avail: usize) -> Vec<i16> {
+/// Подгонка сегмента под слот: OLA-сжатие при переполнении (до 2.5×),
+/// далее обрезка хвоста. Короткие сегменты не растягиваются — естественные
+/// паузы звучат лучше.
+fn fit_segment(pcm: &[i16], avail: usize, sample_rate: u32) -> Vec<i16> {
     if avail == 0 || pcm.len() <= avail {
         return pcm.to_vec();
     }
-    if pcm.len() > avail * 13 / 10 {
-        return pcm[..avail * 13 / 10].to_vec();
+    let ratio = pcm.len() as f64 / avail as f64;
+    let stretched = if ratio > 2.5 {
+        time_stretch(pcm, 2.5, sample_rate)
+    } else {
+        time_stretch(pcm, ratio, sample_rate)
+    };
+    // OLA-выход длиннее точного слота на ширину фрейма — подгоняем
+    if stretched.len() > avail {
+        return stretched[..avail].to_vec();
     }
-    let idx = (0..avail).map(|i| ((i as f64) * (pcm.len() as f64 / avail as f64)) as usize);
-    idx.map(|i| pcm[i.min(pcm.len() - 1)]).collect()
+    let mut padded = stretched;
+    padded.resize(avail, 0);
+    padded
 }
-
 #[cfg(test)]
 mod openai_tests {
     use super::*;
+
+    #[test]
+    fn time_stretch_preserves_pitch_and_shrinks_length() {
+        // синус 440 Гц, 3 с, 24 кГц
+        let sr = 24_000u32;
+        let pcm: Vec<i16> = (0..3 * sr as usize)
+            .map(|i| (6_000.0 * (2.0 * std::f32::consts::PI * 440.0 * i as f32 / sr as f32).sin()) as i16)
+            .collect();
+        let out = time_stretch(&pcm, 1.5, sr);
+        // длина сжалась в ~1.5 раза
+        assert!((out.len() as f64 - pcm.len() as f64 / 1.5).abs() < 2000.0);
+        // частота сохранилась: пересечений нуля на секунду ~ столько же
+        let zc = |x: &[i16]| -> usize {
+            x.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count()
+        };
+        let in_rate = zc(&pcm) as f64 / (pcm.len() as f64 / sr as f64);
+        let out_rate = zc(&out) as f64 / (out.len() as f64 / sr as f64);
+        assert!((in_rate - out_rate).abs() / in_rate < 0.1, "pitch shifted: {in_rate} vs {out_rate}");
+    }
+
+    #[test]
+    fn stt_via_dub_returns_words() {
+        // живой dub-прокси: whisper-транскрипция закешированного источника
+        let base = "http://172.16.200.155:8094/v1";
+        let wav_path = std::path::Path::new(&std::env::var_os("APPDATA").unwrap())
+            .join("StreamTube/vot/raLHZLe09x4.ru.wav");
+        if !wav_path.is_file() {
+            return; // кеша нет на этой машине — тест пропускается
+        }
+        let (words, lang) = stt(base, "", "whisper-1", &wav_path).unwrap();
+        assert!(!words.is_empty());
+        // кеш содержит русскую озвучку (результат конвейера) — язык ru
+        assert_eq!(lang.as_deref(), Some("ru"));
+    }
+
+    #[test]
+    fn chat_translate_via_dub_returns_translations() {
+        let base = "http://172.16.200.155:8094/v1";
+        let texts = vec!["we had a great show in singapore".to_string(), "second segment".to_string()];
+        let out = chat_translate(base, "", "translategemma", &texts, "ru", Some("en")).unwrap();
+        assert_eq!(out.len(), texts.len());
+        assert!(out.iter().all(|s| !s.trim().is_empty()));
+    }
+
+    #[test]
+    fn speech_via_dub_returns_wav() {
+        // живой dub-прокси на хосте B: тот же путь, что и в openai-бэкенде
+        let base = "http://172.16.200.155:8094/v1";
+        let wav = speech(base, "", "tts-1", "voice3", "проверка синтеза").unwrap();
+        let w = parse_wav(&wav).unwrap();
+        assert!(w.sample_rate > 8000);
+        assert!(w.pcm.len() > 1000);
+    }
 
     #[test]
     fn media_signatures_are_recognized() {
@@ -1060,15 +1169,15 @@ mod openai_tests {
 
     #[test]
     fn fits_overlong_segment() {
+        // way past the slot: OLA-compressed, not trimmed
         let pcm = vec![100i16; 2000];
-        // way past the slot: trimmed to 130% of it
-        let fitted = fit_slot(&pcm, 1000);
-        assert_eq!(fitted.len(), 1300);
+        let fitted = fit_segment(&pcm, 1000, 24_000);
+        assert_eq!(fitted.len(), 1000);
         // slightly past: compressed down to the slot exactly
         let pcm = vec![100i16; 1100];
-        let fitted = fit_slot(&pcm, 1000);
+        let fitted = fit_segment(&pcm, 1000, 24_000);
         assert_eq!(fitted.len(), 1000);
         // shorter: passthrough
-        assert_eq!(fit_slot(&vec![5i16; 100], 200).len(), 100);
+        assert_eq!(fit_segment(&vec![5i16; 100], 200, 24_000).len(), 100);
     }
 }
