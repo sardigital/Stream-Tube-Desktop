@@ -1085,8 +1085,10 @@ mod openai_tests {
     fn stt_via_dub_returns_words() {
         // живой dub-прокси: whisper-транскрипция закешированного источника
         let base = "http://172.16.200.155:8094/v1";
-        let wav_path = std::path::Path::new(&std::env::var_os("APPDATA").unwrap())
-            .join("StreamTube/vot/raLHZLe09x4.ru.wav");
+        let Some(appdata) = std::env::var_os("APPDATA") else {
+            return; // нет APPDATA (WSL/CI) — тест пропускается
+        };
+        let wav_path = std::path::Path::new(&appdata).join("StreamTube/vot/raLHZLe09x4.ru.wav");
         if !wav_path.is_file() {
             return; // кеша нет на этой машине — тест пропускается
         }
