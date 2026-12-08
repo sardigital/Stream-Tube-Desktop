@@ -317,12 +317,18 @@ In **mix** mode the original audio plays ducked under the translation (the
 volume is configurable), so background music stays audible; **replace** swaps
 the track entirely. Both survive seeks and quality switches.
 
-Two backends provide the translated track; both are configured in
-`settings.json` (edit while the app is closed):
+The backend runs the whole pipeline in the client against any
+OpenAI-compatible API: /audio/transcriptions (speech-to-text with word
+timestamps), /chat/completions (segment translation) and /audio/speech
+(synthesis). Configure it in `settings.json` (edit while the app is closed):
 
 ```json
-"vot_backend": "bridge",
-"vot_bridge_url": "http://192.168.1.10:8810",
+"vot_openai_base": "http://192.168.1.10:8094/v1",
+"vot_openai_key": "sk-...",
+"vot_openai_stt_model": "whisper-1",
+"vot_openai_mt_model": "gpt-4o-mini",
+"vot_openai_tts_model": "tts-1",
+"vot_openai_voice": "alloy",
 "vot_reslang": "ru",
 "vot_mode": "mix",
 "vot_original_volume": 0.3
@@ -330,103 +336,41 @@ Two backends provide the translated track; both are configured in
 
 | Setting | Values | Meaning |
 |---|---|---|
-| `vot_backend` | `"bridge"` / `"local"` / `"openai"` | HTTP service on another host, vot-cli spawned on this machine, or an OpenAI-compatible API used directly |
-| `vot_bridge_url` | URL | base URL of the bridge service |
-| `vot_token` | string | optional bearer token for the bridge |
-| `vot_reslang` | language code | target language (default `ru`) |
-
-`vot_reslang` means different things per backend. On `bridge`/`local` it is
-passed to the Yandex VOT service (`--reslang`), which supports a fixed set of
-targets (`ru`, `en`, `de`, `es`, ...) and refuses to translate a video into
-its own language. On `openai` it is free-form text that goes straight into
-the translation prompt — any language the chosen models can produce. The
-`dub`-style self-hosted stacks (see §"OpenAI-compatible backend") accept
-whatever their TTS model speaks.
+| `vot_openai_base` | URL | base URL of the OpenAI-compatible API; empty = feature off |
+| `vot_openai_key` | string | bearer token (empty = no auth) |
+| `vot_openai_stt_model` | model id | speech-to-text model (default `whisper-1`) |
+| `vot_openai_mt_model` | model id | translation model (default `gpt-4o-mini`) |
+| `vot_openai_tts_model` | model id | synthesis model (default `tts-1`) |
+| `vot_openai_voice` | voice id | TTS voice (default `alloy`) |
+| `vot_openai_mt_base` | URL | separate chat-completions base for the translation stage; empty = same base |
+| `vot_reslang` | text | target language, free-form — anything the chosen models can produce |
 | `vot_mode` | `"mix"` / `"replace"` | overlay or full track replacement |
 | `vot_original_volume` | 0.0–1.0 | original audio volume in mix mode |
-| `vot_cli_path` | path | only for the `local` backend: path to the vot-cli executable |
-| `vot_openai_mt_base` | URL | separate chat-completions base for the translation stage (when the LLM lives on another host than the audio models); empty = same base |
 
-**Bridge backend** — a small HTTP service that wraps vot-cli and runs in
-docker-compose on any host on your LAN (`vot-bridge/` in this repo):
+The language pair is unconstrained: the STT model auto-detects the source
+language and passes it to the translator; `vot_reslang` goes straight into the
+translation prompt. Self-hosted servers exposing the OpenAI audio API work the
+same way — point `vot_openai_base` at a dubbing stack (e.g. a
+whisper + translation + TTS pipeline) or at separate hosts for the audio and
+chat endpoints.
 
-```bash
-cd vot-bridge
-BRIDGE_TOKEN=<secret> docker compose up -d --build
-```
-
-It downloads the finished translated track from the Yandex VOT service (the
-same backend the voice-over-translation browser extension uses), caches it on
-disk and serves it to the player with HTTP Range support. Popular videos
-translate instantly; occasionally Yandex refuses a video, which surfaces as a
-toast. Requests and audio serving are unauthenticated by default — keep the
-port on a trusted LAN.
-
-**Local backend** — downloads [vot-cli](https://github.com/FOSWLY/vot-cli)
-(`vot-windows-x64.exe` from its releases), points `vot_cli_path` at it and
-puts `yt-dlp` on the PATH. Same Yandex backend, no second host required.
-
-**OpenAI-compatible backend** — no separate service at all: the client runs
-the pipeline itself (speech-to-text → segment translation → speech synthesis)
-against any OpenAI-compatible endpoint. The language pair is unconstrained:
-the STT model auto-detects the source language and the target goes straight
-into the translation prompt.
-
-```json
-"vot_backend": "openai",
-"vot_openai_base": "https://api.openai.com/v1",
-"vot_openai_key": "sk-...",
-"vot_openai_stt_model": "whisper-1",
-"vot_openai_mt_model": "gpt-4o-mini",
-"vot_openai_tts_model": "tts-1",
-"vot_openai_voice": "alloy"
-```
-
-Self-hosted servers exposing the OpenAI audio API (a Whisper or TTS server,
-or a dubbing stack) work the same way - point `vot_openai_base` at them.
-
-Any HTTP service that implements the same small contract (`POST /v1/translate`,
-`GET /v1/translate/:id`, `GET /audio/:file` with Range) can stand in for the
-bridge, so the Yandex part is replaceable with a fully self-hosted pipeline.
+Audio for transcription is fetched with the same cascade the player uses for
+video: direct format download first, then yt-dlp (`ytdlp_path`), then a
+built-in HLS segment grabber — so HLS-only audio (increasingly common on
+YouTube) works too.
 
 Live streams are not supported. The track cache lives next to the app's data
-(`vot-bridge/cache/` on the host running the bridge, `%APPDATA%\StreamTubeot\`
-for the local backend) and is safe to clear at any time.
+(`%APPDATA%\StreamTube\vot\` on Windows) and is
+safe to clear at any time.
 
-### Design notes: from vot-cli to OpenAI compatibility
+### Design notes
 
-For context on why the translation feature spans several components: it grew
-in layers, each one removing a dependency.
-
-1. **vot-cli** — the Yandex VOT backend through the well-known CLI. Simple,
-   but it is a local program without a server mode: embedding it means
-   process management, console windows on Windows and per-OS quirks.
-2. **vot-bridge** — wrapping vot-cli into a small HTTP service (docker-compose
-   on any LAN host) gave the client a clean contract instead of process
-   management: `POST /v1/translate` → job id → poll → `audio_url`. This is
-   where the player integration lives (EDL sources and `lavfi-complex`
-   mixing, which mpv requires as a *property* set after every loadfile —
-   and `audio-files` is unusable because path-list options split URLs at
-   the colon).
-3. **Local backend** — the same Yandex backend with vot-cli running on the
-   user's machine: no second host, at the cost of console-window handling
-   (`CREATE_NO_WINDOW`) and process timeouts in the client.
-4. **OpenAI compatibility (the pivot)** — Yandex VOT is a private API that
-   can change or refuse at any moment and locks the target language. The
-   client therefore speaks the OpenAI-compatible API instead:
-   `/audio/transcriptions` (speech-to-text with word timestamps),
-   `/chat/completions` (segment translation), `/audio/speech` (synthesis) —
-   each stage pointing at any compatible model, self-hosted or in the cloud.
-   The language pair becomes unconstrained: the STT model auto-detects the
-   source language (passed to the translator), the target is free-form.
-5. **Self-hosted dubbing stacks** — anything implementing the same three
-   endpoints can stand in for the cloud models, so a fully offline setup
-   (Vosk + a translation model + a TTS model) works through the same
-   settings.
-
-The Yandex backends remain the fastest option for popular videos; the
-OpenAI backend is the universal one. With no backend configured the app
-behaves exactly as before — all player changes are additive.
+The OpenAI-compatible pipeline replaced the earlier Yandex-VOT-based backends
+(vot-cli, an HTTP bridge around it and a local vot-cli spawn): Yandex VOT is a
+private API that can change or refuse at any moment and locks the target
+language. The vot-cli backends live in the `feature/vot-cli` branch of this
+fork. With no `vot_openai_base` configured the app behaves exactly as before —
+all player changes are additive.
 
 ## Where things are stored
 
