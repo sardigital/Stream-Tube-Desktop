@@ -51,22 +51,6 @@ pub struct Settings {
     pub vot_mode: String,
     /// Original track volume in "mix" mode (0.0-1.0)
     pub vot_original_volume: f64,
-    /// OpenAI-compatible backend: base URL, e.g. "https://api.openai.com/v1".
-    /// Used for /audio/transcriptions, /chat/completions and /audio/speech.
-    pub vot_openai_base: String,
-    /// OpenAI-compatible API key.
-    pub vot_openai_key: String,
-    /// Speech-to-text model (default "whisper-1")
-    pub vot_openai_stt_model: String,
-    /// Translation model (default "gpt-4o-mini")
-    pub vot_openai_mt_model: String,
-    /// Text-to-speech model (default "tts-1")
-    pub vot_openai_tts_model: String,
-    /// TTS voice (default "alloy")
-    pub vot_openai_voice: String,
-    /// Separate chat-completions base URL for the translation stage (the LLM
-    /// often lives on another host than the audio models). Empty = same base.
-    pub vot_openai_mt_base: String,
     // Player
     pub theater_mode: bool,
     pub theater_full_height: bool,
@@ -237,13 +221,6 @@ impl Default for Settings {
             vot_cli_path: String::new(),
             vot_mode: "mix".into(),
             vot_original_volume: 0.15,
-            vot_openai_base: String::new(),
-            vot_openai_key: String::new(),
-            vot_openai_stt_model: "whisper-1".into(),
-            vot_openai_mt_model: "gpt-4o-mini".into(),
-            vot_openai_tts_model: "tts-1".into(),
-            vot_openai_voice: "alloy".into(),
-            vot_openai_mt_base: String::new(),
             theater_mode: false,
             theater_full_height: false,
             pip_always_on_top: false,
