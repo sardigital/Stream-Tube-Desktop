@@ -2445,10 +2445,7 @@ impl PlayerView {
                     .when(
                         {
                             let s = store::settings_snapshot();
-                            s.vot_backend.as_str() == "local"
-                                && !s.vot_cli_path.trim().is_empty()
-                                || s.vot_backend.as_str() != "local"
-                                    && !s.vot_bridge_url.trim().is_empty()
+                            !s.vot_openai_base.trim().is_empty()
                         },
                         |d| {
                             let vot_on = pl.vot_audio.is_some();

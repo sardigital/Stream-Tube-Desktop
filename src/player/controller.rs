@@ -1847,11 +1847,7 @@ impl Player {
         }
         let Some(video) = self.video.clone() else { return };
         let s = store::settings_snapshot();
-        let configured = match s.vot_backend.as_str() {
-            "local" => !s.vot_cli_path.trim().is_empty(),
-            "openai" => !s.vot_openai_base.trim().is_empty(),
-            _ => !s.vot_bridge_url.trim().is_empty(),
-        };
+        let configured = !s.vot_openai_base.trim().is_empty();
         if !configured {
             toast(cx, translate("Set the voice-over translation server in settings first"));
             return;
@@ -1872,7 +1868,7 @@ impl Player {
                 cx.emit(PlayerEvent::VotChanged);
                 if p.load_serial != serial {
                     // the translation succeeded but the video changed/reloaded
-                    if let Ok(url) = &res {
+                    if res.is_ok() {
                         eprintln!("[vot] result discarded: player reloaded (serial {serial} -> {})", p.load_serial);
                     }
                     return;
