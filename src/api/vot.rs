@@ -1081,10 +1081,17 @@ mod openai_tests {
         assert!((in_rate - out_rate).abs() / in_rate < 0.1, "pitch shifted: {in_rate} vs {out_rate}");
     }
 
+    /// База живого dub для интеграционных тестов: задаётся явно через env
+    /// (например VOT_DUB_URL=http://localhost:8094/v1); не задана — тест skip.
+    /// В CI и вне LAN адрес недоступен, поэтому дефолта нет.
+    fn live_dub_base() -> Option<String> {
+        std::env::var("VOT_DUB_URL").ok().filter(|s| !s.trim().is_empty())
+    }
+
     #[test]
     fn stt_via_dub_returns_words() {
         // живой dub-прокси: whisper-транскрипция закешированного источника
-        let base = "http://172.16.200.155:8094/v1";
+        let Some(base) = live_dub_base() else { return };
         let Some(appdata) = std::env::var_os("APPDATA") else {
             return; // нет APPDATA (WSL/CI) — тест пропускается
         };
@@ -1092,7 +1099,7 @@ mod openai_tests {
         if !wav_path.is_file() {
             return; // кеша нет на этой машине — тест пропускается
         }
-        let (words, lang) = stt(base, "", "whisper-1", &wav_path).unwrap();
+        let (words, lang) = stt(&base, "", "whisper-1", &wav_path).unwrap();
         assert!(!words.is_empty());
         // кеш содержит русскую озвучку (результат конвейера) — язык ru
         assert_eq!(lang.as_deref(), Some("ru"));
@@ -1100,18 +1107,18 @@ mod openai_tests {
 
     #[test]
     fn chat_translate_via_dub_returns_translations() {
-        let base = "http://172.16.200.155:8094/v1";
+        let Some(base) = live_dub_base() else { return };
         let texts = vec!["we had a great show in singapore".to_string(), "second segment".to_string()];
-        let out = chat_translate(base, "", "translategemma", &texts, "ru", Some("en")).unwrap();
+        let out = chat_translate(&base, "", "translategemma", &texts, "ru", Some("en")).unwrap();
         assert_eq!(out.len(), texts.len());
         assert!(out.iter().all(|s| !s.trim().is_empty()));
     }
 
     #[test]
     fn speech_via_dub_returns_wav() {
-        // живой dub-прокси на хосте B: тот же путь, что и в openai-бэкенде
-        let base = "http://172.16.200.155:8094/v1";
-        let wav = speech(base, "", "tts-1", "voice3", "проверка синтеза").unwrap();
+        // живой dub-прокси: тот же путь, что и в openai-бэкенде
+        let Some(base) = live_dub_base() else { return };
+        let wav = speech(&base, "", "tts-1", "voice3", "проверка синтеза").unwrap();
         let w = parse_wav(&wav).unwrap();
         assert!(w.sample_rate > 8000);
         assert!(w.pcm.len() > 1000);
