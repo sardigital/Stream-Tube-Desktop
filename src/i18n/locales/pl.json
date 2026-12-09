@@ -965,5 +965,14 @@
   "Full-resolution rendering": "Renderowanie w pełnej rozdzielczości",
   "Render video at its native size, up to 4K, instead of downscaling it to the player. Sharper, but uses more CPU and GPU": "Renderuj wideo w jego natywnym rozmiarze, do 4K, zamiast zmniejszać je do rozmiaru odtwarzacza. Wyraźniejszy obraz, ale większe zużycie CPU i GPU",
   "Minimize to miniplayer / Picture-in-Picture when closing a video": "Minimalizuj do miniodtwarzacza / obrazu w obrazie po zamknięciu filmu",
-  "Keep playing in the mini player after you leave a video page or close its tab. Off: stop playback.": "Kontynuuj odtwarzanie w miniodtwarzaczu po opuszczeniu strony filmu lub zamknięciu karty. Wył.: zatrzymaj odtwarzanie."
+  "Keep playing in the mini player after you leave a video page or close its tab. Off: stop playback.": "Kontynuuj odtwarzanie w miniodtwarzaczu po opuszczeniu strony filmu lub zamknięciu karty. Wył.: zatrzymaj odtwarzanie.",
+  "Maximum resolution to start videos at": "Maksymalna rozdzielczość przy uruchamianiu filmów",
+  "Set the voice-over translation server in settings first": "Najpierw ustaw serwer tłumaczenia z lektorem w ustawieniach",
+  "Translating…": "Tłumaczenie…",
+  "Translation: on": "Tłumaczenie: włączone",
+  "Voice-over": "Lektor",
+  "Voice-over translation": "Tłumaczenie z lektorem",
+  "Voice-over translation failed: {0}": "Tłumaczenie z lektorem nie powiodło się: {0}",
+  "Voice-over translation is not available for live streams": "Tłumaczenie z lektorem nie jest dostępne dla transmisji na żywo",
+  "Voice-over translation ready": "Tłumaczenie z lektorem gotowe"
 }
