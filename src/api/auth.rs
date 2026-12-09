@@ -121,13 +121,90 @@ pub fn account() -> Option<Account> {
     stored_account()
 }
 
+/// Signs every account out of this device, like youtube.com's "Sign out".
 pub fn sign_out() {
     crate::incognito::set(false);
     let mut s = state().lock();
     *s = None;
     persist(&s);
+    let mut saved = saved().lock();
+    saved.clear();
+    persist_saved(&saved);
     crate::api::streams::clear_cache();
 }
+
+/// Accounts signed in on this device besides the active one, so switching
+/// between them doesn't need another sign-in (youtube.com's "Switch account").
+fn saved() -> &'static Mutex<Vec<Stored>> {
+    static S: std::sync::OnceLock<Mutex<Vec<Stored>>> = std::sync::OnceLock::new();
+    S.get_or_init(|| {
+        let mut list: Vec<Stored> = crate::store::kv_get("auth_accounts").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        list.retain(|s| !s.refresh_token.is_empty());
+        Mutex::new(list)
+    })
+}
+
+fn persist_saved(list: &[Stored]) {
+    crate::store::kv_set("auth_accounts", &serde_json::to_string(list).unwrap_or_default());
+}
+
+fn same_account(a: &Stored, b: &Stored) -> bool {
+    if a.refresh_token == b.refresh_token {
+        return true;
+    }
+    match (&a.account, &b.account) {
+        (Some(x), Some(y)) => match (&x.handle, &y.handle) {
+            (Some(h1), Some(h2)) if !h1.is_empty() => h1 == h2,
+            (None, None) => !x.name.is_empty() && x.name == y.name,
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Makes `next` the active account; the one it replaces stays signed in on the
+/// device. A session started fresh, so requests for the old account are dropped.
+fn make_active(mut next: Stored) {
+    crate::incognito::set(false);
+    next.session = Arc::new(());
+    if next.history_key.is_none() {
+        next.history_key = Some(rand::random());
+    }
+    let mut active = state().lock();
+    let mut saved = saved().lock();
+    // signing the same account in again keeps its local history
+    if let Some(key) = saved.iter().chain(active.iter()).find(|s| same_account(s, &next)).and_then(|s| s.history_key) {
+        next.history_key = Some(key);
+    }
+    saved.retain(|s| !same_account(s, &next));
+    if let Some(prev) = active.take().filter(|p| !p.refresh_token.is_empty() && !same_account(p, &next)) {
+        saved.insert(0, prev);
+    }
+    *active = Some(next);
+    persist(&active);
+    persist_saved(&saved);
+    crate::api::streams::clear_cache();
+}
+
+/// The other accounts signed in on this device, most recently used first.
+pub fn other_accounts() -> Vec<Account> {
+    saved().lock().iter().map(|s| s.account.clone().unwrap_or_else(|| Account { name: "YouTube account".into(), ..Default::default() })).collect()
+}
+
+/// Switches to the `index`th of [`other_accounts`].
+pub fn switch_to(index: usize) -> Option<Account> {
+    let next = {
+        let mut saved = saved().lock();
+        if index >= saved.len() {
+            return None;
+        }
+        saved.remove(index)
+    };
+    let account = next.account.clone();
+    make_active(next);
+    account
+}
+
 
 fn oauth_post(url: &str, body: Value) -> Result<(u16, Value)> {
     http::post_json_status(url, &body, &[("User-Agent", TV_UA)])
@@ -181,9 +258,7 @@ pub struct LoginGrant {
 impl LoginGrant {
     /// Activate only after the caller confirms this sign-in attempt is still open.
     pub fn activate(self) -> Account {
-        crate::incognito::set(false);
-        let mut active = state().lock();
-        *active = Some(Stored {
+        make_active(Stored {
             access_token: self.access_token,
             refresh_token: self.refresh_token,
             expires_at: self.expires_at,
@@ -191,8 +266,6 @@ impl LoginGrant {
             session: Arc::new(()),
             history_key: Some(rand::random()),
         });
-        persist(&active);
-        crate::api::streams::clear_cache();
         self.account
     }
 }
@@ -283,7 +356,7 @@ pub fn tv_call(endpoint: &str, body: Value) -> Result<Value> {
     tv_call_for_session(endpoint, body, None)
 }
 
-fn tv_call_for_session(endpoint: &str, mut body: Value, session: Option<&Arc<()>>) -> Result<Value> {
+fn tv_call_for_session(endpoint: &str, body: Value, session: Option<&Arc<()>>) -> Result<Value> {
     anyhow::ensure!(session.is_none_or(is_current_session), "YouTube account changed");
     let token = access_token().ok_or_else(|| anyhow!("not signed in"))?;
     anyhow::ensure!(session.is_none_or(is_current_session), "YouTube account changed");
@@ -989,5 +1062,32 @@ mod account_switch_tests {
         let (remove, next) = plan_account_switch(Some(&again), "@new", &ids(&["UCb"]), &|c| c == "UClocal" || c == "UCa");
         assert_eq!(remove, ids(&["UCa"]));
         assert!(next.local.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod saved_account_tests {
+    use super::{Account, Stored, same_account};
+
+    fn stored(token: &str, name: &str, handle: Option<&str>) -> Stored {
+        Stored {
+            refresh_token: token.into(),
+            account: Some(Account { name: name.into(), handle: handle.map(Into::into), avatar: None }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_same_channel_signed_in_again_is_one_account() {
+        assert!(same_account(&stored("a", "Me", Some("@me")), &stored("b", "Me", Some("@me"))));
+        assert!(same_account(&stored("a", "Me", None), &stored("b", "Me", None)));
+        assert!(same_account(&stored("a", "X", None), &stored("a", "Y", None)));
+    }
+
+    #[test]
+    fn brand_accounts_with_the_same_name_stay_apart() {
+        assert!(!same_account(&stored("a", "Me", Some("@me")), &stored("b", "Me", Some("@me2"))));
+        assert!(!same_account(&stored("a", "Me", Some("@me")), &stored("b", "Me", None)));
+        assert!(!same_account(&stored("a", "", None), &stored("b", "", None)));
     }
 }

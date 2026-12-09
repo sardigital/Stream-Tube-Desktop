@@ -56,13 +56,20 @@ const CAPTION_STEP: f32 = 64.0;
 /// up with the picture (#364). When captions are visible, grow the target
 /// toward the player's on-screen size, capped at 1080p for text, so the
 /// subtitles stay sharp without converting a 4K-sized frame for a 144p video.
-fn render_scale(vw: f32, vh: f32, aw: f32, ah: f32, crops: bool, captions: bool) -> f32 {
+///
+/// With `full` the frame stays at the video's native size (still capped at 4K)
+/// and the GPU does the downscaling, instead of mpv shrinking it with its fast
+/// bilinear scaler (#378).
+fn render_scale(vw: f32, vh: f32, aw: f32, ah: f32, crops: bool, captions: bool, full: bool) -> f32 {
     let max = (3840.0 / vw).min(2160.0 / vh);
     let cap = max.min(1.0);
     let crop = if crops { 1.35 } else { 1.0 };
     let need = (aw / (vw * cap)).max(ah / (vh * cap)) * crop;
-    // in eighths, so resizing the window doesn't change the size every frame
-    let mut k = cap * ((need * 8.0).ceil() / 8.0).clamp(0.25, 1.0);
+    // `full` deliberately ignores the crop multiplier: keep the native frame and
+    // let the GPU upscale a cropped view instead of shrinking the source first.
+    // Otherwise round the scale in eighths, so resizing the window doesn't change
+    // the size every frame.
+    let mut k = if full { cap } else { cap * ((need * 8.0).ceil() / 8.0).clamp(0.25, 1.0) };
     if captions {
         let screen = ((aw / vw).max(ah / vh) * crop)
             .min(max)
@@ -112,12 +119,12 @@ mod render_scale_tests {
     fn low_resolution_captions_render_at_a_sharp_size() {
         // 144p in a 1200x675 window at 2x: 144p video, but text rasterized at
         // 1080p (rounded up to 64-pixel steps) instead of 144p.
-        let k = render_scale(256.0, 144.0, 2400.0, 1350.0, false, true);
+        let k = render_scale(256.0, 144.0, 2400.0, 1350.0, false, true, false);
         let height = 144.0 * k;
         assert!((height - 1088.0).abs() < 0.001, "{height}");
         // Without captions the frame stays at the video's native size.
         assert_eq!(
-            render_scale(256.0, 144.0, 2400.0, 1350.0, false, false),
+            render_scale(256.0, 144.0, 2400.0, 1350.0, false, false, false),
             1.0
         );
     }
@@ -125,15 +132,15 @@ mod render_scale_tests {
     #[::core::prelude::v1::test]
     fn caption_growth_is_capped_at_1080p() {
         // The cap keeps a 144p video in a 4K-sized player from rendering a 4K frame.
-        let k = render_scale(256.0, 144.0, 3840.0, 2160.0, false, true);
+        let k = render_scale(256.0, 144.0, 3840.0, 2160.0, false, true, false);
         assert!(144.0 * k <= 1088.0 + 0.001, "{k}");
     }
 
     #[::core::prelude::v1::test]
     fn caption_size_moves_in_64_pixel_steps() {
-        let base = render_scale(256.0, 144.0, 640.0, 360.0, false, true);
-        let resized = render_scale(256.0, 144.0, 640.0, 361.0, false, true);
-        let next = render_scale(256.0, 144.0, 640.0, 385.0, false, true);
+        let base = render_scale(256.0, 144.0, 640.0, 360.0, false, true, false);
+        let resized = render_scale(256.0, 144.0, 640.0, 361.0, false, true, false);
+        let next = render_scale(256.0, 144.0, 640.0, 385.0, false, true, false);
         assert_eq!(base, resized);
         assert!((144.0 * base - 384.0).abs() < 0.001, "{base}");
         assert!((144.0 * next - 448.0).abs() < 0.001, "{next}");
@@ -141,16 +148,16 @@ mod render_scale_tests {
 
     #[::core::prelude::v1::test]
     fn captions_do_not_make_a_large_video_render_larger() {
-        let k = render_scale(2560.0, 1440.0, 2400.0, 1350.0, false, true);
+        let k = render_scale(2560.0, 1440.0, 2400.0, 1350.0, false, true, false);
         assert!((k - 1.0).abs() < 0.001, "{k}");
     }
 
     #[::core::prelude::v1::test]
     fn a_small_player_keeps_the_ordinary_render_size() {
         // 1080p in a 640x360 (2x) window: captions must not force a bigger frame.
-        let base = render_scale(1920.0, 1080.0, 640.0, 360.0, false, false);
+        let base = render_scale(1920.0, 1080.0, 640.0, 360.0, false, false, false);
         assert_eq!(
-            render_scale(1920.0, 1080.0, 640.0, 360.0, false, true),
+            render_scale(1920.0, 1080.0, 640.0, 360.0, false, true, false),
             base
         );
     }
@@ -158,15 +165,36 @@ mod render_scale_tests {
     #[::core::prelude::v1::test]
     fn cropping_captions_respects_the_caption_cap() {
         // Auto-crop enlarges the frame by 1.35x, but the caption cap still wins.
-        let k = render_scale(256.0, 144.0, 2400.0, 1350.0, true, true);
+        let k = render_scale(256.0, 144.0, 2400.0, 1350.0, true, true, false);
         assert!(144.0 * k <= 1088.0 + 0.001, "{k}");
     }
 
     #[::core::prelude::v1::test]
     fn captions_stay_within_the_4k_render_cap() {
-        let k = render_scale(7680.0, 4320.0, 3840.0, 2160.0, false, true);
+        let k = render_scale(7680.0, 4320.0, 3840.0, 2160.0, false, true, false);
         assert!((k - 0.5).abs() < 0.001, "{k}");
         assert!(7680.0 * k <= 3840.0 + 0.5);
+    }
+
+    #[::core::prelude::v1::test]
+    fn full_resolution_skips_downscaling_but_keeps_the_4k_cap() {
+        // 1440p in a 1080p-sized player: normally shrunk, native with the setting.
+        let windowed = render_scale(2560.0, 1440.0, 1920.0, 1080.0, false, false, false);
+        assert!((windowed - 0.75).abs() < 0.001, "{windowed}");
+        assert_eq!(render_scale(2560.0, 1440.0, 1920.0, 1080.0, false, false, true), 1.0);
+        // 8K still renders at 4K: no frame conversion at 8K.
+        assert_eq!(render_scale(7680.0, 4320.0, 3840.0, 2160.0, false, false, true), 0.5);
+    }
+
+    #[::core::prelude::v1::test]
+    fn full_resolution_ignores_the_crop_multiplier() {
+        // Cropping normally asks for 1.35x the player size: 4K in a 2600x1400
+        // player renders at 0.75 without it and 1.0 with it.
+        assert_eq!(render_scale(3840.0, 2160.0, 2600.0, 1400.0, false, false, false), 0.75);
+        assert_eq!(render_scale(3840.0, 2160.0, 2600.0, 1400.0, true, false, false), 1.0);
+        // Full keeps the native frame either way: the GPU upscales the cropped view.
+        assert_eq!(render_scale(3840.0, 2160.0, 2600.0, 1400.0, false, false, true), 1.0);
+        assert_eq!(render_scale(3840.0, 2160.0, 2600.0, 1400.0, true, false, true), 1.0);
     }
 }
 
@@ -207,6 +235,51 @@ mod auto_label_tests {
         assert!(needs_auto_label("French", "fr", " (auto-generated)"));
         assert!(needs_auto_label("English (Original)", "en-orig", " (auto-generated)"));
         assert!(needs_auto_label("", "en", " (auto-generated)"));
+    }
+}
+
+/// YouTube's frame-rate marker: 60 fps (59.94 included) and 50 fps get a
+/// suffix, ordinary rates do not. A 50 fps stream must not be labelled "60".
+fn fps_suffix(fps: f64) -> &'static str {
+    if fps >= 59.5 {
+        "60"
+    } else if fps >= 49.5 {
+        "50"
+    } else {
+        ""
+    }
+}
+
+/// Quality menu label: "1080p50 HD", "2160p60 4K", "4320p 8K".
+fn quality_label(q: u32, fps: f64) -> String {
+    let badge = match q {
+        4320.. => " 8K",
+        2160.. => " 4K",
+        720.. => " HD",
+        _ => "",
+    };
+    format!("{q}p{}{badge}", fps_suffix(fps))
+}
+
+#[cfg(test)]
+mod quality_label_tests {
+    use super::{fps_suffix, quality_label};
+
+    #[test]
+    fn marks_high_frame_rates_and_resolutions() {
+        assert_eq!(quality_label(1080, 60.0), "1080p60 HD");
+        assert_eq!(quality_label(2160, 59.94), "2160p60 4K");
+        assert_eq!(quality_label(4320, 60.0), "4320p60 8K");
+        assert_eq!(quality_label(1080, 30.0), "1080p HD");
+        assert_eq!(quality_label(480, 0.0), "480p");
+    }
+
+    #[test]
+    fn fifty_fps_is_not_labelled_sixty() {
+        assert_eq!(fps_suffix(50.0), "50");
+        assert_eq!(fps_suffix(59.94), "60");
+        assert_eq!(fps_suffix(49.4), "");
+        assert_eq!(quality_label(1080, 50.0), "1080p50 HD");
     }
 }
 
@@ -431,6 +504,7 @@ impl Render for PlayerView {
         let p = pal(cx);
         let pl = self.player.read(cx);
         let mini = self.mini;
+        let pip = self.pip;
         let paused = pl.paused;
         // The pointer goes with the controls while it's over the video. Not only
         // when poke's timer fires: unpausing or closing the menu with the keyboard
@@ -467,6 +541,7 @@ impl Render for PlayerView {
         let scale = window.scale_factor();
         let view = cx.entity().downgrade();
         let settings = store::settings_snapshot();
+        let full_resolution = settings.full_resolution;
         let aspect = aspect::Mode::parse(&settings.aspect_mode);
         let full_height = settings.theater_mode
             && settings.theater_full_height
@@ -515,7 +590,10 @@ impl Render for PlayerView {
                                 let ah = f32::from(bounds.size.height) * scale;
                                 // cropping modes enlarge a part of the frame
                                 let crops = matches!(aspect, aspect::Mode::Auto | aspect::Mode::Ratio(_));
-                                let k = render_scale(vw, vh, aw, ah, crops, captions);
+                                // Mini-player and PiP are too small for native-size frames to
+                                // look better, so don't pay the extra CPU/GPU cost there.
+                                let full = full_resolution && !mini && !pip;
+                                let k = render_scale(vw, vh, aw, ah, crops, captions, full);
                                 m.set_render_size((vw * k) as u32, (vh * k) as u32);
                             } else {
                                 let aw = f32::from(bounds.size.width) * scale;
@@ -1250,8 +1328,10 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
     }).unwrap_or_default();
     let t = pl.time.max(0.0) as u64;
     let looping = pl.loop_video;
+    let ab_a = pl.ab_a;
+    let ab_b = pl.ab_b;
     let stats = pl.show_stats;
-    let live = pl.streams.as_ref().is_some_and(|s| s.is_live) || pl.video.as_ref().is_some_and(|v| v.is_live);
+    let live = pl.is_live();
     let can_step = pl.video.is_some() && !pl.loading && !pl.audio_only;
     let fill = ui.windowed;
     let debug = {
@@ -1262,16 +1342,33 @@ fn context_items(player: &Entity<Player>, pip: bool, cx: &App) -> Vec<crate::ui:
     let mut items = Vec::new();
     // youtube.com has no Loop for live streams
     if !live {
-        let player = player.clone();
+        let p_loop = player.clone();
         items.push(
             MenuItem::new("repeat", translate("Loop"), move |_, cx| {
-                player.update(cx, |p, cx| {
+                p_loop.update(cx, |p, cx| {
                     p.set_loop(!looping);
                     cx.notify()
                 })
             })
             .checked(looping),
         );
+        // A-B repeat: mark the start and end of the section to loop
+        let label_a = match ab_a {
+            Some(a) => tf!("Mark A ({0})", crate::api::json::format_duration(a as u64)),
+            None => translate("Mark A (start)").to_string(),
+        };
+        let p_a = player.clone();
+        items.push(MenuItem::new("flag", label_a, move |_, cx| p_a.update(cx, |p, cx| p.ab_mark_a(cx))));
+        let label_b = match ab_b {
+            Some(b) => tf!("Mark B ({0})", crate::api::json::format_duration(b as u64)),
+            None => translate("Mark B (end)").to_string(),
+        };
+        let p_b = player.clone();
+        items.push(MenuItem::new("flag", label_b, move |_, cx| p_b.update(cx, |p, cx| p.ab_mark_b(cx))));
+        if ab_a.is_some() || ab_b.is_some() {
+            let p_clear = player.clone();
+            items.push(MenuItem::new("x", translate("Clear A-B repeat"), move |_, cx| p_clear.update(cx, |p, cx| p.ab_clear(cx))));
+        }
     }
     // the control bar's Miniplayer button
     if !pip && !ui.shorts {
@@ -1419,7 +1516,7 @@ fn speed_text(speed: f64) -> String {
 /// grows and fades out (play, pause, mute, volume, speed), the box near the top
 /// with the volume or speed, the ripple at the side when seeking, and the "2x"
 /// pill while the video is held. `big` is the fullscreen size.
-fn feedback_layers(feedback: Option<KeyboardFeedback>, serial: u64, boost: Option<f64>, big: bool) -> Vec<AnyElement> {
+pub(crate) fn feedback_layers(feedback: Option<KeyboardFeedback>, serial: u64, boost: Option<f64>, big: bool) -> Vec<AnyElement> {
     let k = if big { 1.5 } else { 1.0 };
     let mut layers = Vec::new();
 
@@ -1769,6 +1866,34 @@ impl PlayerView {
                     .child(seg),
             );
         }
+        // A-B repeat: shade the looped section and mark each point
+        if duration > 0.0 {
+            if let Some((a, b)) = pl.ab_loop() {
+                let x = |t: f64| (t / duration).clamp(0.0, 1.0) as f32;
+                bar = bar.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(x(a)))
+                        .w(relative((x(b) - x(a)).max(0.0)))
+                        .bg(hsla(0., 0., 1., 0.18)),
+                );
+            }
+            for point in [pl.ab_a, pl.ab_b].into_iter().flatten() {
+                let x = (point / duration).clamp(0.0, 1.0) as f32;
+                bar = bar.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(relative(x))
+                        .ml(px(-1.))
+                        .w(px(2.))
+                        .bg(hsla(0., 0., 1., 0.9)),
+                );
+            }
+        }
         // "Most replayed" smooth curve above the bar while hovering it, like YouTube
         let show_heatmap = active && duration > 0.0 && !heatmap.is_empty();
         if show_heatmap {
@@ -1939,7 +2064,7 @@ impl PlayerView {
             .gap_1()
             .child(ctl_btn("c-play", if paused { "play-fill" } else { "pause-fill" }).tooltip(control_tip(if paused { "Play" } else { "Pause" }, "k")).on_click({
                 let pp = pp.clone();
-                move |_, _, cx| pp.update(cx, |p, cx| { p.toggle_pause(cx); cx.notify() })
+                move |_, _, cx| pp.update(cx, |p, cx| p.toggle_pause_with_feedback(cx))
             }))
             .when(has_next, |d| {
                 let playback = self.player.clone();
@@ -1966,6 +2091,17 @@ impl PlayerView {
                         if this.vol_hover != *h {
                             this.vol_hover = *h;
                             cx.notify();
+                        }
+                    }))
+                    // the wheel over the mute button or the slider changes the volume,
+                    // and only there: anywhere else the page scrolls as usual
+                    .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                        if crate::ui::music::scroll_volume_of(ev, &this.player, cx) {
+                            // the same level popup as the up/down keys
+                            this.player.update(cx, |p, cx| {
+                                p.show_keyboard_feedback(KeyboardFeedback::Volume(p.volume), cx)
+                            });
+                            this.poke(cx);
                         }
                     }))
                     .child(ctl_btn("c-mute", vol_icon).tooltip(control_tip(if muted { "Unmute" } else { "Mute" }, "m")).on_click({
@@ -2156,6 +2292,10 @@ impl PlayerView {
             .when(!ui.fullscreen && !self.pip && !narrow, |d| {
                 d.child(ctl_btn("c-theater", "rectangle-horizontal").tooltip(control_tip(if st.theater_mode { "Default view" } else { "Theater mode" }, "t")).on_click(|_, _, cx| {
                     crate::ui::app::toggle_theater_mode(cx);
+                }))
+                // The menu item is easy to miss; bring the button back next to Theater (#462).
+                .child(ctl_btn("c-fill", if ui.windowed { "shrink" } else { "expand" }).tooltip(control_tip(if ui.windowed { "Exit full window" } else { "Fill the window" }, "'")).on_click(|_, window, cx| {
+                    crate::ui::app::toggle_windowed_fullscreen(window, cx);
                 }))
             })
             .when(!self.pip, |d| {
@@ -2391,11 +2531,12 @@ impl PlayerView {
                     translate("Audio only").to_string()
                 } else {
                     let h = pl.current_height();
+                    let fps = pl.current_fps();
                     match (pl.quality, h) {
                         (_, 0) => translate("Auto").into(),
-                        // like youtube.com: "Auto (1080p)" while Auto picks
-                        (0, h) => format!("{} ({h}p)", translate("Auto")),
-                        (_, h) => format!("{h}p"),
+                        // like youtube.com: "Auto (1080p60)" while Auto picks
+                        (0, h) => format!("{} ({h}p{})", translate("Auto"), fps_suffix(fps)),
+                        (_, h) => format!("{h}p{}", fps_suffix(fps)),
                     }
                 };
                 let caption = pl
@@ -2469,12 +2610,13 @@ impl PlayerView {
             }
             Menu::Quality => {
                 let cur = pl.quality;
-                let quals = pl.available_qualities();
+                let quals: Vec<(u32, f64)> = pl.available_qualities().into_iter().map(|q| (q, pl.quality_fps(q))).collect();
                 let playing = pl.current_height();
+                let playing_fps = pl.current_fps();
                 panel = panel.child(header("Quality", Menu::Main, cx));
-                for q in quals {
+                for (q, fps) in quals {
                     panel = panel.child(
-                        row(SharedString::from(format!("q-{q}")), None, format!("{q}p{}", if q >= 2160 { " 4K" } else if q >= 720 { " HD" } else { "" }), None, q == cur)
+                        row(SharedString::from(format!("q-{q}")), None, quality_label(q, fps), None, q == cur)
                             .on_click(cx.listener(move |t, _, _, cx| {
                                 t.menu = None;
                                 // set_quality keeps it as the default only when "Remember last quality" is on
@@ -2483,7 +2625,11 @@ impl PlayerView {
                     );
                 }
                 // last, like youtube.com: the best the video offers, showing what plays now
-                let auto = if cur == 0 && playing > 0 { format!("{} ({playing}p)", translate("Auto")) } else { translate("Auto").to_string() };
+                let auto = if cur == 0 && playing > 0 {
+                    format!("{} ({playing}p{})", translate("Auto"), fps_suffix(playing_fps))
+                } else {
+                    translate("Auto").to_string()
+                };
                 panel = panel.child(row("q-auto".into(), None, auto, None, cur == 0).on_click(cx.listener(|t, _, _, cx| {
                     t.menu = None;
                     t.player.update(cx, |p, cx| p.set_quality(0, cx));

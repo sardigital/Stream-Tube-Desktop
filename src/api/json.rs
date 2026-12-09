@@ -443,7 +443,7 @@ pub fn relative_from_ts(ts: i64) -> String {
     use crate::i18n::{self, AppLanguage};
 
     let d = (now() - ts).max(0);
-    let (n, messages, ru, uk, ar) = if d < 60 {
+    let (n, messages, ru, uk, pl, ar) = if d < 60 {
         return i18n::t("just now").into();
     } else if d < 3600 {
         (
@@ -451,6 +451,7 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} minute ago", "{0} minutes ago"],
             ["минуту", "минуты", "минут"],
             ["хвилину", "хвилини", "хвилин"],
+            ["minutę", "minuty", "minut"],
             ["دقيقة واحدة", "دقيقتين", "دقائق", "دقيقة"],
         )
     } else if d < 86400 {
@@ -459,6 +460,7 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} hour ago", "{0} hours ago"],
             ["час", "часа", "часов"],
             ["годину", "години", "годин"],
+            ["godzinę", "godziny", "godzin"],
             ["ساعة واحدة", "ساعتين", "ساعات", "ساعة"],
         )
     } else if d < 7 * 86400 {
@@ -467,6 +469,7 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} day ago", "{0} days ago"],
             ["день", "дня", "дней"],
             ["день", "дні", "днів"],
+            ["dzień", "dni", "dni"],
             ["يوم واحد", "يومين", "أيام", "يوماً"],
         )
     } else if d < 30 * 86400 {
@@ -475,6 +478,7 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} week ago", "{0} weeks ago"],
             ["неделю", "недели", "недель"],
             ["тиждень", "тижні", "тижнів"],
+            ["tydzień", "tygodnie", "tygodni"],
             ["أسبوع واحد", "أسبوعين", "أسابيع", "أسبوعاً"],
         )
     } else if d < 365 * 86400 {
@@ -483,6 +487,7 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} month ago", "{0} months ago"],
             ["месяц", "месяца", "месяцев"],
             ["місяць", "місяці", "місяців"],
+            ["miesiąc", "miesiące", "miesięcy"],
             ["شهر واحد", "شهرين", "أشهر", "شهراً"],
         )
     } else {
@@ -491,6 +496,7 @@ pub fn relative_from_ts(ts: i64) -> String {
             ["{0} year ago", "{0} years ago"],
             ["год", "года", "лет"],
             ["рік", "роки", "років"],
+            ["rok", "lata", "lat"],
             ["سنة واحدة", "سنتين", "سنوات", "سنة"],
         )
     };
@@ -507,13 +513,22 @@ pub fn relative_from_ts(ts: i64) -> String {
     let (forms, suffix) = match i18n::language() {
         AppLanguage::Russian => (ru, "назад"),
         AppLanguage::Ukrainian => (uk, "тому"),
+        AppLanguage::Polish => (pl, "temu"),
         _ => return i18n::format(messages[usize::from(n != 1)], &[&n]),
     };
-    let form = match (n % 100, n % 10) {
-        (11..=14, _) => forms[2],
-        (_, 1) => forms[0],
-        (_, 2..=4) => forms[1],
-        _ => forms[2],
+    let form = if i18n::language() == AppLanguage::Polish {
+        match n {
+            1 => forms[0],
+            _ if matches!(n % 10, 2..=4) && !matches!(n % 100, 12..=14) => forms[1],
+            _ => forms[2],
+        }
+    } else {
+        match (n % 100, n % 10) {
+            (11..=14, _) => forms[2],
+            (_, 1) => forms[0],
+            (_, 2..=4) => forms[1],
+            _ => forms[2],
+        }
     };
     format!("{n} {form} {suffix}")
 }

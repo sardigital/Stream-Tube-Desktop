@@ -58,7 +58,7 @@ lto = "thin"
 [profile.dev]
 opt-level = 1
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 # GPUI's Windows text backend with one fix: right-to-left text (Arabic, Hebrew)

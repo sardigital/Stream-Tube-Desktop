@@ -34,7 +34,6 @@ pub struct Pal {
     pub chip: Hsla,
     pub chip_active_bg: Hsla,
     pub chip_active_fg: Hsla,
-    pub overlay: Hsla,
     /// youtube.com's green for the "Members only" label
     pub members: Hsla,
 }
@@ -65,7 +64,6 @@ impl Pal {
                 chip: rgb(0x272727).into(),
                 chip_active_bg: rgb(0xf1f1f1).into(),
                 chip_active_fg: rgb(0x0f0f0f).into(),
-                overlay: hsla(0., 0., 0., 0.8),
                 members: rgb(0x2ba640).into(),
             }
         } else {
@@ -84,7 +82,6 @@ impl Pal {
                 chip: rgb(0xf2f2f2).into(),
                 chip_active_bg: rgb(0x0f0f0f).into(),
                 chip_active_fg: rgb(0xffffff).into(),
-                overlay: hsla(0., 0., 0., 0.8),
                 members: rgb(0x2ba640).into(),
             }
         }
@@ -96,7 +93,7 @@ pub fn pal(cx: &App) -> Pal {
 }
 
 pub fn rem_size_for_scale(scale: f32) -> Pixels {
-    px(16.0 * scale.clamp(0.75, 1.5))
+    px(16.0 * scale.clamp(crate::store::UI_SCALE_MIN, crate::store::UI_SCALE_MAX))
 }
 
 pub fn ui_rem_size() -> Pixels {
@@ -463,10 +460,6 @@ pub fn copy_text_to_clipboard(text: String, cx: &mut App) {
     toast(cx, crate::i18n::t("Copied to clipboard"));
 }
 
-/// Brand colors of the Stream Tube logo.
-pub const BRAND_PINK: u32 = 0xF0307E;
-pub const BRAND_VIOLET: u32 = 0x7A3CF5;
-
 /// The Stream Tube app logo.
 /// The logo, in the current accent colour.
 pub fn logo(size: Pixels) -> Img {
@@ -494,7 +487,8 @@ mod tests {
 
     #[test]
     fn rem_size_clamps_and_scales_base_16() {
-        assert_eq!(rem_size_for_scale(0.5), px(12.0));
+        assert_eq!(rem_size_for_scale(0.25), px(8.0));
+        assert_eq!(rem_size_for_scale(0.5), px(8.0));
         assert_eq!(rem_size_for_scale(0.9), px(14.4));
         assert_eq!(rem_size_for_scale(1.0), px(16.0));
         assert_eq!(rem_size_for_scale(1.25), px(20.0));

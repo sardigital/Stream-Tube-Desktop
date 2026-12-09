@@ -1611,7 +1611,7 @@ mod tests {
         // direct URLs must actually serve data (a TV URL with an unsolved challenge gets 403)
         if let Some(v) = v.filter(|v| !s.hls_only && v.url.starts_with("https://")) {
             let bytes = http::get_bytes(&format!("{}&range=0-1000000", v.url), &[]).unwrap();
-            println!("downloaded {} bytes of itag {}", bytes.len(), v.itag);
+            println!("downloaded {} bytes", bytes.len());
             assert!(bytes.len() > 500_000);
         }
     }

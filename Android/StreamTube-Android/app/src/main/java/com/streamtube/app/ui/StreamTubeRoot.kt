@@ -1,5 +1,7 @@
 package com.streamtube.app.ui
 
+import androidx.compose.ui.res.stringResource
+import com.streamtube.app.R
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -113,7 +115,7 @@ private data class MenuTarget(val video: VideoItem, val playlistId: Long?, val f
 
 data class ShortsSession(val list: List<VideoItem>, val start: Int)
 
-private data class Tab(val route: Any, val label: String, val icon: ImageVector, val iconSelected: ImageVector)
+private data class Tab(val route: Any, val label: Int, val icon: ImageVector, val iconSelected: ImageVector)
 
 @Composable
 fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<String>, openPlayer: Flow<Unit>, openDownloads: Flow<Unit>) {
@@ -260,10 +262,10 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
             val miniSpace = if (hasPlayer && !sheet.fullscreen && settings.miniPlayerStyle != "youtube") 64.dp else 0.dp
 
             val tabs = buildList {
-                add(Tab(HomeRoute, "Home", AppIcons.HomeOutlined, AppIcons.Home))
-                if (!settings.hideShortsNavButton) add(Tab(ShortsRoute, "Shorts", AppIcons.ShortsOutlined, AppIcons.Shorts))
-                add(Tab(SubscriptionsRoute, "Subscriptions", AppIcons.SubsOutlined, AppIcons.Subs))
-                add(Tab(LibraryRoute, "You", AppIcons.LibraryOutlined, AppIcons.Library))
+                add(Tab(HomeRoute, R.string.nav_home, AppIcons.HomeOutlined, AppIcons.Home))
+                if (!settings.hideShortsNavButton) add(Tab(ShortsRoute, R.string.nav_shorts, AppIcons.ShortsOutlined, AppIcons.Shorts))
+                add(Tab(SubscriptionsRoute, R.string.nav_subs, AppIcons.SubsOutlined, AppIcons.Subs))
+                add(Tab(LibraryRoute, R.string.nav_you, AppIcons.LibraryOutlined, AppIcons.Library))
             }
             val start: Any = remember {
                 when (settings.startPage) {
@@ -485,9 +487,9 @@ private fun BottomItem(tab: Tab, selected: Boolean, showLabel: Boolean, modifier
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
     ) {
         androidx.compose.animation.Crossfade(selected, label = "navIcon") { sel ->
-            Icon(if (sel) tab.iconSelected else tab.icon, tab.label, Modifier.size(if (showLabel) 24.dp else 26.dp))
+            Icon(if (sel) tab.iconSelected else tab.icon, stringResource(tab.label), Modifier.size(if (showLabel) 24.dp else 26.dp))
         }
-        if (showLabel) Text(tab.label, fontSize = 10.sp, lineHeight = 14.sp, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        if (showLabel) Text(stringResource(tab.label), fontSize = 10.sp, lineHeight = 14.sp, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }
 }
 

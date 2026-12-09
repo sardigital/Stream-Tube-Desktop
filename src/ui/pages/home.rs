@@ -189,6 +189,10 @@ fn feed_rows(items: &[Item], settings: &store::Settings, columns: usize, width: 
                 continue;
             }
         }
+        // a blocked channel's card leaves the feed like its videos do (#267)
+        if matches!(item, Item::Channel(c) if store::is_blocked_channel(&c.id, settings)) {
+            continue;
+        }
         cards.push(index);
     }
 

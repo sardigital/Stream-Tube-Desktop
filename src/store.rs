@@ -10,6 +10,22 @@ use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Interface scale (1.0 = 100%): smallest, largest, step and default.
+pub const UI_SCALE_MIN: f32 = 0.5;
+pub const UI_SCALE_MAX: f32 = 1.5;
+pub const UI_SCALE_STEP: f32 = 0.05;
+pub const UI_SCALE_DEFAULT: f32 = 1.0;
+
+/// `cur` snapped to the `UI_SCALE_STEP` grid, moved `steps`, clamped to [UI_SCALE_MIN, UI_SCALE_MAX].
+pub fn ui_scale_step(cur: f32, steps: i32) -> f32 {
+    let step_percent = (UI_SCALE_STEP * 100.0).round() as i32;
+    let percent = (cur * 100.0).round() as i32;
+    let grid = ((percent as f32 / step_percent as f32).round() as i32) * step_percent;
+    let lo = (UI_SCALE_MIN * 100.0).round() as i32;
+    let hi = (UI_SCALE_MAX * 100.0).round() as i32;
+    (grid + steps * step_percent).clamp(lo, hi) as f32 / 100.0
+}
+
 pub const DEFAULT_UP_NEXT_THUMBNAIL_WIDTH: u32 = 168;
 pub const UP_NEXT_THUMBNAIL_SIZES: &[(u32, &str)] = &[(128, "Small"), (DEFAULT_UP_NEXT_THUMBNAIL_WIDTH, "Medium"), (208, "Large")];
 
@@ -73,6 +89,8 @@ pub struct Settings {
     pub resume_playback: bool,
     pub volume: f64,
     pub hwdec: bool,
+    /// render video at its native size instead of downscaling it to the player
+    pub full_resolution: bool,
     pub audio_only: bool,
     pub captions_enabled: bool,
     pub captions_lang: String,
@@ -108,6 +126,8 @@ pub struct Settings {
     pub blocked_channels: Vec<(String, String)>,
     /// (video_id, title) hidden via "Not interested"
     pub hidden_videos: Vec<(String, String)>,
+    /// draw a × on video cards that hides the video, like "Not interested"
+    pub hide_button_on_cards: bool,
     // Privacy
     pub history_enabled: bool,
     pub search_history_enabled: bool,
@@ -155,6 +175,8 @@ pub struct Settings {
     pub ipv4_only: bool,
     pub background_play: bool,
     pub independent_tab_playback: bool,
+    /// keep playing in the mini player when leaving a video page or closing its tab
+    pub miniplayer_on_leave: bool,
     // Tweaks (from YouTube patch sets like Morphe/ReVanced)
     pub ambient_mode: bool,
     pub shorts_in_player: bool,
@@ -178,6 +200,9 @@ pub struct Settings {
     pub aspect_mode: String,
     /// keep page scrollbars on screen instead of showing them on hover
     pub always_scrollbars: bool,
+    pub middle_click_scroll: bool,
+    /// glide the page after each mouse-wheel notch or scroll key instead of jumping a step
+    pub smooth_scrolling: bool,
     /// show the video title in the upper-left corner of the player when controls are visible
     pub show_player_title: bool,
     /// group subscriptions feed videos into day buckets (Today, Yesterday, ...)
@@ -244,6 +269,7 @@ impl Default for Settings {
             resume_playback: true,
             volume: 80.0,
             hwdec: true,
+            full_resolution: false,
             audio_only: false,
             captions_enabled: false,
             captions_lang: "en".into(),
@@ -257,6 +283,8 @@ impl Default for Settings {
             annotations: true,
             aspect_mode: "original".into(),
             always_scrollbars: false,
+            middle_click_scroll: false,
+            smooth_scrolling: true,
             dearrow_titles: false,
             dearrow_thumbnails: false,
             ryd: true,
@@ -276,6 +304,7 @@ impl Default for Settings {
             blocked_keywords: Vec::new(),
             blocked_channels: Vec::new(),
             hidden_videos: Vec::new(),
+            hide_button_on_cards: true,
             history_enabled: true,
             search_history_enabled: true,
             check_updates: true,
@@ -296,7 +325,7 @@ impl Default for Settings {
             download_format: "1080".into(),
             download_name: String::new(),
             external_player: String::new(),
-            ui_scale: 1.0,
+            ui_scale: UI_SCALE_DEFAULT,
             density: "default".into(),
             thumb_radius: 12.0,
             caption_size: 40,
@@ -316,6 +345,7 @@ impl Default for Settings {
             ipv4_only: true,
             background_play: true,
             independent_tab_playback: false,
+            miniplayer_on_leave: true,
             ambient_mode: true,
             shorts_in_player: false,
             shorts_autoadvance: false,
@@ -414,10 +444,11 @@ fn normalize_settings(s: &mut Settings) {
             s.default_quality = 1080;
         }
     }
-    s.ui_scale = s.ui_scale.clamp(0.75, 1.5);
+    // a stored 0 means unset; reset to 100% before clamping
     if s.ui_scale == 0.0 {
-        s.ui_scale = 1.0;
+        s.ui_scale = UI_SCALE_DEFAULT;
     }
+    s.ui_scale = s.ui_scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
     if let Some(sp) = &mut s.last_speed {
         *sp = sp.clamp(0.1, 5.0);
     }
@@ -490,6 +521,7 @@ fn make_private(_dir: &std::path::Path) {}
 /// The "Data" folder next to the executable, when a `portable.txt` sits beside it.
 /// (The release zip's `streamtube.portable` only tells the updater how the app
 /// was installed; it doesn't move the profile.)
+#[cfg_attr(test, allow(dead_code))]
 pub fn portable_data_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -513,37 +545,45 @@ pub fn data_dir() -> PathBuf {
             let _ = std::fs::create_dir_all(&d);
             return d;
         }
-        // portable mode (#371): with a portable.txt next to the executable, everything
-        // stays in a "Data" folder beside it, so the folder can move between drives
-        // and computers
-        if let Some(d) = portable_data_dir() {
-            let _ = std::fs::create_dir_all(&d);
-            return d;
+        #[cfg(not(test))]
+        {
+            system_data_dir()
         }
-        let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
-        let d = base.join("StreamTube");
-        // carry over data from the app's previous name
-        let old = base.join("Ferrotube");
-        if !d.exists() && old.exists() {
-            let _ = std::fs::rename(&old, &d);
-        }
-        let _ = std::fs::create_dir_all(&d);
-        make_private(&d);
-        // A -wal/-shm left without its database belongs to some other copy of it;
-        // SQLite would replay it onto whatever database is put there next and
-        // damage it, so drop it before anything opens the database.
-        if !d.join("streamtube.db").exists() {
-            let _ = std::fs::remove_file(d.join("streamtube.db-wal"));
-            let _ = std::fs::remove_file(d.join("streamtube.db-shm"));
-        }
-        if !d.join("streamtube.db").exists() && d.join("ferrotube.db").exists() {
-            for ext in ["", "-wal", "-shm"] {
-                let _ = std::fs::rename(d.join(format!("ferrotube.db{ext}")), d.join(format!("streamtube.db{ext}")));
-            }
-        }
-        d
     })
     .clone()
+}
+
+#[cfg(not(test))]
+fn system_data_dir() -> PathBuf {
+    // portable mode (#371): with a portable.txt next to the executable, everything
+    // stays in a "Data" folder beside it, so the folder can move between drives
+    // and computers
+    if let Some(d) = portable_data_dir() {
+        let _ = std::fs::create_dir_all(&d);
+        return d;
+    }
+    let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+    let d = base.join("StreamTube");
+    // carry over data from the app's previous name
+    let old = base.join("Ferrotube");
+    if !d.exists() && old.exists() {
+        let _ = std::fs::rename(&old, &d);
+    }
+    let _ = std::fs::create_dir_all(&d);
+    make_private(&d);
+    // A -wal/-shm left without its database belongs to some other copy of it;
+    // SQLite would replay it onto whatever database is put there next and
+    // damage it, so drop it before anything opens the database.
+    if !d.join("streamtube.db").exists() {
+        let _ = std::fs::remove_file(d.join("streamtube.db-wal"));
+        let _ = std::fs::remove_file(d.join("streamtube.db-shm"));
+    }
+    if !d.join("streamtube.db").exists() && d.join("ferrotube.db").exists() {
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::rename(d.join(format!("ferrotube.db{ext}")), d.join(format!("streamtube.db{ext}")));
+        }
+    }
+    d
 }
 
 const TABLES: &str = "CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -1652,7 +1692,7 @@ pub fn is_filtered(v: &VideoItem, s: &Settings) -> bool {
         return true;
     }
     if let Some(cid) = &v.channel_id {
-        if s.blocked_channels.iter().any(|(id, _)| id == cid) {
+        if is_blocked_channel(cid, s) {
             return true;
         }
     }
@@ -1663,6 +1703,12 @@ pub fn is_filtered(v: &VideoItem, s: &Settings) -> bool {
         }
     }
     false
+}
+
+/// Whether "Block channel" was used on this channel: its cards leave the feed
+/// and the search results, the way its videos do.
+pub fn is_blocked_channel(channel_id: &str, s: &Settings) -> bool {
+    s.blocked_channels.iter().any(|(id, _)| id == channel_id)
 }
 
 /// Local like state of a video: 1 liked, -1 disliked, 0 none.
@@ -1685,6 +1731,31 @@ mod settings_tests {
     use super::*;
 
     #[test]
+    fn ui_scale_step_snaps_to_grid_and_clamps() {
+        assert_eq!(ui_scale_step(1.0, 1), 1.05);
+        assert_eq!(ui_scale_step(1.0, -1), 0.95);
+        assert_eq!(ui_scale_step(1.0, 0), 1.0);
+        assert_eq!(ui_scale_step(1.02, 1), 1.05);
+        assert_eq!(ui_scale_step(1.02, -1), 0.95);
+        assert_eq!(ui_scale_step(1.5, 1), UI_SCALE_MAX);
+        assert_eq!(ui_scale_step(0.5, -1), UI_SCALE_MIN);
+        assert_eq!(ui_scale_step(1.0, 100), UI_SCALE_MAX);
+        assert_eq!(ui_scale_step(1.0, -100), UI_SCALE_MIN);
+    }
+
+    #[test]
+    fn ui_scale_defaults_to_100_percent_and_clamps_to_50_150() {
+        let s = settings_from_value(serde_json::json!({}));
+        assert_eq!(s.ui_scale, UI_SCALE_DEFAULT);
+        let mut lo = settings_from_value(serde_json::json!({ "ui_scale": 0.1 }));
+        normalize_settings(&mut lo);
+        assert_eq!(lo.ui_scale, UI_SCALE_MIN);
+        let mut hi = settings_from_value(serde_json::json!({ "ui_scale": 9.0 }));
+        normalize_settings(&mut hi);
+        assert_eq!(hi.ui_scale, UI_SCALE_MAX);
+    }
+
+    #[test]
     fn theater_settings_round_trip_and_default_to_off() {
         let old = settings_from_value(serde_json::json!({}));
         assert!(!old.theater_mode);
@@ -1695,6 +1766,24 @@ mod settings_tests {
         let restored = settings_from_value(saved);
         assert!(restored.theater_mode);
         assert!(restored.theater_full_height);
+    }
+
+    #[test]
+    fn a_blocked_channel_is_found_by_its_id() {
+        let s = Settings { blocked_channels: vec![("UCa".into(), "A channel".into())], ..Settings::default() };
+        assert!(is_blocked_channel("UCa", &s));
+        assert!(!is_blocked_channel("UCb", &s));
+        assert!(!is_blocked_channel("UCa", &Settings::default()));
+    }
+
+    #[test]
+    fn miniplayer_on_leave_defaults_to_on_and_round_trips() {
+        let old = settings_from_value(serde_json::json!({}));
+        assert!(old.miniplayer_on_leave);
+
+        let off = Settings { miniplayer_on_leave: false, ..old };
+        let restored = settings_from_value(serde_json::to_value(off).unwrap());
+        assert!(!restored.miniplayer_on_leave);
     }
 
     #[test]

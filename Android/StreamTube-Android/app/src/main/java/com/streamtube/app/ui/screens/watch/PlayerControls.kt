@@ -432,7 +432,12 @@ fun PlayerControls(
                 }
 
                 // Bottom row: time, chapter, fullscreen (fullscreen icon pinned to the right)
-                Column(fsPad.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = if (fullscreen) 16.dp else 10.dp)) {
+                val bottomPadding = when {
+                    fullscreen -> 16.dp
+                    state.current?.isLive == true -> 10.dp
+                    else -> SeekbarHeight
+                }
+                Column(fsPad.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = bottomPadding)) {
                     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             val live = state.current?.isLive == true
@@ -478,7 +483,7 @@ fun PlayerControls(
             }
         }
 
-        // Non-fullscreen seek bar sits on the bottom edge of the video, like YouTube.
+        // Keep the entire inline seek target inside the video.
         if (!fullscreen && state.current?.isLive != true) {
             Seekbar(
                 positionMs = progress.positionMs, bufferedMs = progress.bufferedMs, durationMs = progress.durationMs,
@@ -486,7 +491,7 @@ fun PlayerControls(
                 chapters = if (settings.seekbarChapters) state.details?.chapters.orEmpty() else emptyList(),
                 showThumb = visible || scrubMs != null, scrubMs = scrubMs,
                 onScrub = { scrubMs = it; interaction++ }, onSeek = { manager.seekTo(it) },
-                modifier = Modifier.align(Alignment.BottomStart).offset(y = 11.dp),
+                modifier = Modifier.align(Alignment.BottomStart),
             )
         }
 

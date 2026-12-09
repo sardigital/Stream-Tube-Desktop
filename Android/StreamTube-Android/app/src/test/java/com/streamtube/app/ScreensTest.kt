@@ -172,6 +172,26 @@ class ScreensTest {
             .forEach { (id, name) -> c.library.subscribe("https://www.youtube.com/channel/$id", name, null) }
     }
 
+    @Test
+    @Config(qualifiers = "ru-rRU-w411dp-h891dp-port")
+    fun russianNavigation() {
+        compose.setContent { StreamTubeRoot(c, hooks, emptyFlow(), emptyFlow(), emptyFlow()) }
+        compose.onAllNodes(hasContentDescription("Подписки")).onFirst().assertExists()
+        compose.onNode(hasText("Все")).assertExists()
+        compose.onNode(hasText("Недавние загрузки")).assertExists()
+        compose.onNode(hasContentDescription("Настройки")).performClick()
+        compose.onNode(hasText("Общие")).assertExists()
+        compose.onNode(hasSetTextAction()).performTextInput("устройства")
+        compose.onNode(hasText("Язык контента YouTube")).assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h891dp-port")
+    fun englishNavigation() {
+        compose.setContent { StreamTubeRoot(c, hooks, emptyFlow(), emptyFlow(), emptyFlow()) }
+        compose.onAllNodes(hasContentDescription("Subscriptions")).onFirst().assertExists()
+    }
+
     @Test fun settingsPages() {
         host { SettingsScreen(null) }
         shot("settings_root")

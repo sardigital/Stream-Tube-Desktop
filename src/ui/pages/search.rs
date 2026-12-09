@@ -148,6 +148,8 @@ impl SearchPage {
         for (index, item) in items.iter().enumerate() {
             match item {
                 Item::Video(video) if store::is_filtered(video, settings) => {}
+                // a blocked channel's card leaves the results like its videos do (#267)
+                Item::Channel(channel) if store::is_blocked_channel(&channel.id, settings) => {}
                 Item::Video(video) if video.is_short => {
                     if shorts.len() < 6 {
                         shorts.push(index);

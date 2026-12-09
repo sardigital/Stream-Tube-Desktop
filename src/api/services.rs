@@ -162,7 +162,11 @@ pub fn dearrow_thumbnail_url(video_id: &str, time: f64) -> String {
 pub struct Votes {
     pub likes: u64,
     pub dislikes: u64,
+    /// view count and average rating from Return YouTube Dislike; kept for UI
+    /// that shows them later.
+    #[allow(dead_code)]
     pub views: u64,
+    #[allow(dead_code)]
     pub rating: f64,
 }
 
