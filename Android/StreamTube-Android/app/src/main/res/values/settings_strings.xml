@@ -47,5 +47,5 @@
     <string name="settings_region_summary">Changes trending, Explore and search results.</string>
     <string name="settings_automatic">Automatic</string>
     <string name="settings_category_voiceover">Voice-over dub</string>
-    <string name="settings_category_voiceover_summary">Speak the video's captions translated by the device TTS</string>
+    <string name="settings_category_voiceover_summary">Speak the video\'s captions translated by the device TTS</string>
 </resources>
