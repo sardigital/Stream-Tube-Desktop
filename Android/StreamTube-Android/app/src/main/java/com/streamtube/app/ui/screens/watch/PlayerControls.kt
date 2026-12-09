@@ -49,6 +49,8 @@ import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.outlined.RecordVoiceOver as RecordVoiceOverOutlined
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
@@ -146,6 +148,10 @@ fun PlayerControls(
     val settings = LocalSettings.current
     val progress by manager.progress.collectAsState()
     val context = LocalContext.current
+    // Surface voice-over failures once: toast, then clear the sticky error.
+    LaunchedEffect(state.voiceOverError) {
+        state.voiceOverError?.let { appActions.toast(it); manager.clearVoiceOverError() }
+    }
     var visible by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }
     var scrubMs by remember { mutableStateOf<Long?>(null) }
@@ -385,6 +391,17 @@ fun PlayerControls(
                             if (state.selectedCaption != null) Icons.Filled.ClosedCaption else Icons.Outlined.ClosedCaptionOff, "Captions",
                             tint = Color.White.copy(alpha = if (state.captions.isEmpty()) 0.5f else 1f), modifier = Modifier.size(22.dp),
                         )
+                    }
+                    IconButton(onClick = { interaction++; manager.toggleVoiceOver() }, modifier = Modifier.size(40.dp)) {
+                        if (state.voiceOverLoading) {
+                            CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(20.dp))
+                        } else {
+                            Icon(
+                                if (state.voiceOverOn) Icons.Filled.RecordVoiceOver else Icons.Outlined.RecordVoiceOverOutlined, "Voice-over translation",
+                                tint = if (state.voiceOverOn) Color.White else Color.White.copy(alpha = if (state.voiceOverError == null) 1f else 0.6f),
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
                     }
                     IconButton(onClick = { interaction++; onOpenSettings() }, modifier = Modifier.size(40.dp)) { Icon(Icons.Rounded.Settings, "Settings", tint = Color.White, modifier = Modifier.size(22.dp)) }
                     }

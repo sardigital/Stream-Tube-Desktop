@@ -596,6 +596,11 @@ class PlayerManager(
         }
     }
 
+    /** Clears the sticky voice-over error after the UI has shown it. */
+    fun clearVoiceOverError() {
+        if (_state.value.voiceOverError != null) _state.update { it.copy(voiceOverError = null) }
+    }
+
     private fun stopVoiceOver() {
         voiceOverStartJob?.cancel()
         voiceOverStartJob = null
