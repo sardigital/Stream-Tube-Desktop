@@ -28,6 +28,9 @@ import com.streamtube.app.data.model.VideoItem
 import com.streamtube.app.data.prefs.K
 import com.streamtube.app.data.prefs.SegmentAction
 import com.streamtube.app.data.prefs.SettingsRepository
+import com.streamtube.app.data.voiceover.VoiceOverCaptions
+import com.streamtube.app.data.voiceover.VoiceOverScheduler
+import com.streamtube.app.data.voiceover.VoiceOverTts
 import com.streamtube.app.data.services.Segment
 import com.streamtube.app.data.services.SponsorBlock
 import kotlinx.coroutines.CoroutineScope
@@ -80,6 +83,11 @@ data class PlayerState(
     val offline: Boolean = false,
     /** Seconds until autoplay moves on to Up next (0: no countdown). */
     val autoplayIn: Int = 0,
+    // Voice-over (internal TTS dub)
+    val voiceOverOn: Boolean = false,
+    val voiceOverLoading: Boolean = false,
+    /** Set when the feature cannot run here: no captions, no installed TTS voice, live stream. */
+    val voiceOverError: String? = null,
 ) {
     val hasNext: Boolean get() = queueIndex < queue.lastIndex || (details?.related?.any { it is VideoItem } == true)
     val hasPrevious: Boolean get() = queueIndex > 0
@@ -144,6 +152,9 @@ class PlayerManager(
     private var retriedAfterError = false
     private var pendingQualityApply = false
     private var lastSavedAt = 0L
+    private var voiceOverJob: Job? = null
+    private var voiceOverStartJob: Job? = null
+    private var voiceOverTts: VoiceOverTts? = null
 
     init {
         player.addListener(object : Player.Listener {
@@ -286,6 +297,7 @@ class PlayerManager(
             .setDisplayTitle(video.title)
             .apply { if (video.thumbnail.isNotBlank()) setArtworkUri(android.net.Uri.parse(video.thumbnail)) }
             .build()
+        stopVoiceOver()
         player.stop()
         player.setMediaItem(androidx.media3.common.MediaItem.Builder().setUri(uri).setMediaId(video.id).setMediaMetadata(meta).build())
         player.repeatMode = Player.REPEAT_MODE_OFF
@@ -320,6 +332,7 @@ class PlayerManager(
                 selectedQuality = defaultQuality(),
             )
         }
+        stopVoiceOver()
         player.stop()
         player.clearMediaItems()
         _progress.value = Progress(durationMs = video.durationSec * 1000)
@@ -515,10 +528,82 @@ class PlayerManager(
         cancelAutoplay()
         savePosition()
         loadJob?.cancel()
+        stopVoiceOver()
         player.stop()
         player.clearMediaItems()
         _state.value = PlayerState()
         _progress.value = Progress()
+    }
+
+    // ---------------------------------------------------------- voice-over
+
+    /** Turns the internal voice-over dub on or off for the current video. */
+    fun toggleVoiceOver() {
+        if (_state.value.voiceOverOn || _state.value.voiceOverLoading) stopVoiceOver() else startVoiceOver()
+    }
+
+    private fun startVoiceOver() {
+        val d = _state.value.details ?: return
+        if (d.isLive) {
+            _state.update { it.copy(voiceOverError = "Voice-over is not available for live streams") }
+            return
+        }
+        if (_state.value.offline) {
+            _state.update { it.copy(voiceOverError = "Voice-over is not available for downloads") }
+            return
+        }
+        if (d.captions.isEmpty()) {
+            _state.update { it.copy(voiceOverError = "This video has no caption track to translate") }
+            return
+        }
+        _state.update { it.copy(voiceOverLoading = true, voiceOverError = null) }
+        // The whole start (caption fetch + TTS init) is cancellable as one job:
+        // a video switch or a second toggle mid-load must not leave a scheduler
+        // running for a stale video.
+        voiceOverStartJob?.cancel()
+        voiceOverStartJob = scope.launch {
+            try {
+                val s = settings.current
+                val lang = s.voiceOverLanguage.ifBlank { "ru" }
+                val track = VoiceOverCaptions.pickTrack(d.captions, lang)
+                    ?: error("No caption track to translate")
+                val cues = VoiceOverCaptions.load(track, lang, context.cacheDir)
+                val tts = voiceOverTts ?: VoiceOverTts(context).also { voiceOverTts = it }
+                if (!tts.prepare(lang)) {
+                    error(
+                        if (tts.noVoice) "No installed TTS voice for \"$lang\". Install a Russian voice (e.g. Google TTS) in the system settings."
+                        else "The device's text-to-speech engine failed to start."
+                    )
+                }
+                // Video is the master clock: ducking just scales its volume.
+                val scheduler = VoiceOverScheduler(tts, s.voiceOverRate, s.voiceOverOriginalVolume)
+                voiceOverJob = scope.launch {
+                    scheduler.run(
+                        cues,
+                        position = { player.currentPosition },
+                        playing = { player.isPlaying },
+                        duck = { player.volume = it },
+                    )
+                }
+                if (_state.value.current?.id != d.id) return@launch
+                _state.update { it.copy(voiceOverOn = true, voiceOverLoading = false) }
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (_state.value.current?.id == d.id) _state.update {
+                    it.copy(voiceOverLoading = false, voiceOverError = e.message ?: "Voice-over failed to start")
+                }
+            }
+        }
+    }
+
+    private fun stopVoiceOver() {
+        voiceOverStartJob?.cancel()
+        voiceOverStartJob = null
+        voiceOverJob?.cancel()
+        voiceOverJob = null
+        voiceOverTts?.stop()
+        player.volume = 1f
+        _state.update { it.copy(voiceOverOn = false, voiceOverLoading = false, voiceOverError = null) }
     }
 
     // -------------------------------------------------------------- tracks

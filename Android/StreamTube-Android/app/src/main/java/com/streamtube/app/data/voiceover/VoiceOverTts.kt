@@ -17,7 +17,7 @@ import java.util.UUID
  * audio session — this engine only answers with cue audio, ducked under it by
  * the scheduler.
  */
-class VoiceOverTts(private val context: Context) {
+class VoiceOverTts(private val context: Context) : com.streamtube.app.data.voiceover.SpeechEngine {
     private var tts: TextToSpeech? = null
     private var voiceLocale: Locale? = null
 
@@ -84,7 +84,7 @@ class VoiceOverTts(private val context: Context) {
     }
 
     /** Speaks one cue at [rate] (1.0 = normal). Suspending: resolves when the utterance finishes. */
-    suspend fun speak(text: String, rate: Float): Boolean {
+    override suspend fun speak(text: String, rate: Float): Boolean {
         val engine = tts ?: return false
         engine.setSpeechRate(rate)
         val done = CompletableDeferred<Boolean>()
@@ -103,7 +103,7 @@ class VoiceOverTts(private val context: Context) {
     }
 
     /** Stops the current utterance without shutting the engine down. */
-    fun stop() {
+    override fun stop() {
         tts?.stop()
     }
 
