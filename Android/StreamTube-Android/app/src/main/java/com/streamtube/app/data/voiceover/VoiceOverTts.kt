@@ -72,7 +72,25 @@ class VoiceOverTts(private val context: Context) : com.streamtube.app.data.voice
      * state, the feature does not fall back silently.
      */
     suspend fun prepare(language: String): Boolean {
-        tts?.let { return true }
+        val wanted = Locale.forLanguageTag(language.trim().replace('_', '-'))
+        tts?.let {
+            // A live engine may carry the previous session's voice: switching
+            // the spoken language must switch the voice, not reuse the old one
+            // (a ru voice reading Dutch captions is exactly what it prevents).
+            if (voiceLocale?.language == wanted.language) return true
+            val voice = localVoice(it.voices.orEmpty(), it.defaultVoice, language)
+            if (voice == null) {
+                noVoice = true
+                return false
+            }
+            return if (it.setVoice(voice) == TextToSpeech.SUCCESS) {
+                voiceLocale = voice.locale
+                true
+            } else {
+                noVoice = true
+                false
+            }
+        }
         noVoice = false
         val ready = CompletableDeferred<Int>()
         val engine = TextToSpeech(context) { ready.complete(it) }

@@ -600,7 +600,7 @@ class PlayerManager(
                 // Two schedulers alternate QUEUE_FLUSH interruptions and re-speak
                 // one cue forever — never allow a second one to survive.
                 voiceOverJob?.cancel()
-                val scheduler = VoiceOverScheduler(tts, s.voiceOverRate, s.voiceOverOriginalVolume, s.voiceOverAdaptiveRate)
+                val scheduler = VoiceOverScheduler(tts, s.voiceOverRate, { settings.current.voiceOverOriginalVolume }, s.voiceOverAdaptiveRate)
                 voiceOverJob = scope.launch {
                     scheduler.run(
                         cues,

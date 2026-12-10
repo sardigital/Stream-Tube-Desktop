@@ -33,7 +33,9 @@ interface SpeechEngine {
 class VoiceOverScheduler(
     private val engine: SpeechEngine,
     private val rate: Float,
-    private val duckVolume: Float,
+    /** The original-audio level while a cue speaks; a provider, so a settings
+     *  change made mid-playback applies from the next cue. */
+    private val duckVolume: () -> Float,
     /** Fit each phrase into its slot by raising/lowering the rate (0.75-1.5x). */
     private val adaptiveRate: Boolean = true,
 ) {
@@ -104,7 +106,7 @@ class VoiceOverScheduler(
                     // behind the picture confuses more than it helps.
                     if (cue != null && pos <= cue.endMs + END_SLOP_MS) {
                         android.util.Log.d("VoiceOver", "speaking cue $idx at pos=$pos (rate=${cueRate(cues, idx)}): ${cue.text.take(50)}")
-                        duck(duckVolume)
+                        duck(duckVolume())
                         speakJob = launch {
                             val ok = engine.speak(cue.text, cueRate(cues, idx))
                             duck(1f)

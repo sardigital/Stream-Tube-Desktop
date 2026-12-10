@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Loop
+import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.AspectRatio
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,6 +58,7 @@ import com.streamtube.app.player.PlayerManager
 import com.streamtube.app.player.PlayerState
 import com.streamtube.app.util.Format
 import com.streamtube.app.util.speed
+import kotlinx.coroutines.launch
 
 private enum class Page { Main, Quality, Speed, Captions, Audio, Sleep }
 
@@ -101,6 +104,27 @@ fun PlayerSettingsSheet(
                             if (state.captions.isNotEmpty()) page = Page.Captions
                         }
                         if (state.audioTracks.size > 1) MenuRow(Icons.AutoMirrored.Outlined.VolumeUp, "Audio track", state.audioTracks.firstOrNull { it.id == state.selectedAudio }?.label ?: "Default", isLandscape) { page = Page.Audio }
+                        // Voice-over dub: how quiet the original gets while a cue speaks.
+                        val container = com.streamtube.app.ui.LocalContainer.current
+                        val sheetScope = rememberCoroutineScope()
+                        val voVolume = container.settings.current.voiceOverOriginalVolume
+                        var voVol by remember { mutableFloatStateOf(voVolume) }
+                        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = if (isLandscape) 2.dp else 6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.RecordVoiceOver, null)
+                                Spacer(Modifier.width(20.dp))
+                                Text("Voice-over volume", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                                Text("${(voVol * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Slider(
+                                value = voVol,
+                                onValueChange = {
+                                    voVol = (Math.round(it * 20) / 20f)
+                                    sheetScope.launch { container.settings.set(com.streamtube.app.data.prefs.K.voiceOverOriginalVolume, voVol) }
+                                },
+                                valueRange = 0f..1f,
+                            )
+                        }
                         ToggleRow(Icons.Outlined.Loop, "Loop video", state.loop, isLandscape) { manager.setLoop(it) }
                         if (state.current?.isLive != true) ToggleRow(Icons.Outlined.Headphones, "Audio only", state.audioOnly, isLandscape) { manager.setAudioOnly(it); onDismiss() }
                         ToggleRow(Icons.Outlined.AspectRatio, "Zoom to fill", zoom, isLandscape) { onZoom(it) }

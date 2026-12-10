@@ -64,7 +64,7 @@ class VoiceOverSchedulerTest {
 
     @Test
     fun cueIndexFindsTheCoveringWindow() {
-        val s = VoiceOverScheduler(FakeEngine(), rate = 1f, duckVolume = 0.3f)
+        val s = VoiceOverScheduler(FakeEngine(), rate = 1f, duckVolume = { 0.3f })
         assertEquals(-1, s.cueIndexAt(cues, -1))
         assertEquals(0, s.cueIndexAt(cues, 0))
         assertEquals(0, s.cueIndexAt(cues, 3_999))
@@ -79,7 +79,7 @@ class VoiceOverSchedulerTest {
         val engine = FakeEngine().apply { speakMs = 200 }
         val duck = mutableListOf<Float>()
         var pos = 500L
-        val job = launch { VoiceOverScheduler(engine, 1f, 0.3f).run(cues, { pos }, { true }, duck::add) }
+        val job = launch { VoiceOverScheduler(engine, 1f, { 0.3f }).run(cues, { pos }, { true }, duck::add) }
         advanceTimeBy(150)
         assertEquals("one", engine.spoken.first())
         assertTrue("ducked during speech", duck.contains(0.3f))
@@ -95,7 +95,7 @@ class VoiceOverSchedulerTest {
         val engine = FakeEngine().apply { hang = true }
         val duck = mutableListOf<Float>()
         var playing = true
-        val job = launch { VoiceOverScheduler(engine, 1f, 0.3f).run(cues, { 500L }, { playing }, duck::add) }
+        val job = launch { VoiceOverScheduler(engine, 1f, { 0.3f }).run(cues, { 500L }, { playing }, duck::add) }
         advanceTimeBy(200)
         assertTrue(engine.speaking)
         playing = false
@@ -109,7 +109,7 @@ class VoiceOverSchedulerTest {
     fun lateJoinBeyondThePhraseStaysSilent() = runTest {
         val engine = FakeEngine()
         val duck = mutableListOf<Float>()
-        val job = launch { VoiceOverScheduler(engine, 1f, 0.3f).run(cues, { 8_600L }, { true }, duck::add) }
+        val job = launch { VoiceOverScheduler(engine, 1f, { 0.3f }).run(cues, { 8_600L }, { true }, duck::add) }
         // 8600 sits in cue "two"'s window (4000..9000) but past its end (7000) + slop (1500)
         advanceTimeBy(500)
         assertEquals(0, engine.spoken.size)
@@ -122,7 +122,7 @@ class VoiceOverSchedulerTest {
         val engine = FakeEngine().apply { estimate = 1.25f; speakMs = 50 }
         val duck = mutableListOf<Float>()
         val job = launch {
-            VoiceOverScheduler(engine, rate = 1f, duckVolume = 0.3f, adaptiveRate = true)
+            VoiceOverScheduler(engine, rate = 1f, duckVolume = { 0.3f }, adaptiveRate = true)
                 .run(cues, { 100L }, { true }, duck::add)
         }
         advanceTimeBy(400)
@@ -136,7 +136,7 @@ class VoiceOverSchedulerTest {
         val engine = FakeEngine().apply { estimate = 1.25f; speakMs = 50 }
         val duck = mutableListOf<Float>()
         val job = launch {
-            VoiceOverScheduler(engine, rate = 1f, duckVolume = 0.3f, adaptiveRate = false)
+            VoiceOverScheduler(engine, rate = 1f, duckVolume = { 0.3f }, adaptiveRate = false)
                 .run(cues, { 100L }, { true }, duck::add)
         }
         advanceTimeBy(400)
@@ -149,7 +149,7 @@ class VoiceOverSchedulerTest {
         val engine = FakeEngine().apply { speakMs = 50 }
         val duck = mutableListOf<Float>()
         var pos = 100L
-        val job = launch { VoiceOverScheduler(engine, 1f, 0.3f).run(cues, { pos }, { true }, duck::add) }
+        val job = launch { VoiceOverScheduler(engine, 1f, { 0.3f }).run(cues, { pos }, { true }, duck::add) }
         advanceTimeBy(1_000)
         assertEquals(listOf("one"), engine.spoken)
         pos = 8_600L // past "two"'s speakable span
