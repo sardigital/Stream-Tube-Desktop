@@ -767,10 +767,6 @@ fn write_wav(path: &std::path::Path, rate: u32, pcm: &[i16]) -> Result<()> {
     Ok(())
 }
 
-fn slot_samples(start: f64, end: f64, rate: u32) -> usize {
-    ((end - start).max(0.0) * rate as f64) as usize
-}
-
 /// Pitch-preserving time-stretch (OLA): меняет длительность, сохраняя высоту
 /// голоса (в отличие от линейной интерполяции — «эффект бурундука»).
 /// ratio > 1 — сжать (выход короче), < 1 — растянуть.
