@@ -23,7 +23,7 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 6
-        versionName = "1.2.2"
+        versionName = "99.99.99"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -143,6 +143,7 @@ dependencies {
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
     implementation(libs.newpipe.extractor)
+    implementation(libs.cronet.embedded)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

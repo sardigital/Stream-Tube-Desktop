@@ -32,7 +32,7 @@ class AppContainer(val context: Context) {
     val sponsorBlock = SponsorBlock()
     val dislikes = ReturnYouTubeDislike()
     val deArrow = DeArrow()
-    val player by lazy { PlayerManager(context, scope, youtube, library, settings, sponsorBlock) }
+    val player by lazy { PlayerManager(context, scope, youtube, library, settings, sponsorBlock, account) }
     val downloads = DownloadRepository(context, db, settings)
     val engagement = com.streamtube.app.data.Engagement(this)
     val accountSync = com.streamtube.app.data.account.AccountSync(account, library)

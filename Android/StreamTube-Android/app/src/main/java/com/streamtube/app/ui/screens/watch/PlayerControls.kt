@@ -16,6 +16,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -151,6 +153,35 @@ fun PlayerControls(
     // Surface voice-over failures once: toast, then clear the sticky error.
     LaunchedEffect(state.voiceOverError) {
         state.voiceOverError?.let { appActions.toast(it); manager.clearVoiceOverError() }
+    }
+
+    // Voice-over language picker: the video's caption languages, one tap to dub.
+    if (state.voiceOverLanguages.isNotEmpty()) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { manager.dismissVoiceOverPicker() },
+            title = { Text("Voice-over language", color = Color.White) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    state.voiceOverLanguages.forEach { lang ->
+                        Text(
+                            lang,
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                .clickable { manager.startVoiceOver(lang) }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { manager.dismissVoiceOverPicker() }) {
+                    Text("Cancel", color = Color.White.copy(alpha = 0.7f))
+                }
+            },
+            containerColor = Color(0xE6101010),
+        )
     }
     var visible by remember { mutableStateOf(true) }
     var interaction by remember { mutableIntStateOf(0) }

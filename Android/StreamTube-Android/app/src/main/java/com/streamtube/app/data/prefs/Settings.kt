@@ -115,6 +115,7 @@ data class AppSettings(
     val voiceOverLanguage: String = "ru",
     val voiceOverRate: Float = 1f,
     val voiceOverOriginalVolume: Float = 0.3f,
+    val voiceOverAdaptiveRate: Boolean = true,
     val seekbarThumbnails: Boolean = true,
     val seekbarChapters: Boolean = true,
     val rotateToFullscreen: Boolean = true,
@@ -217,6 +218,7 @@ object K {
     val voiceOverLanguage = stringPreferencesKey("voiceover_language")
     val voiceOverRate = floatPreferencesKey("voiceover_rate")
     val voiceOverOriginalVolume = floatPreferencesKey("voiceover_original_volume")
+    val voiceOverAdaptiveRate = booleanPreferencesKey("voiceover_adaptive_rate")
     val seekbarThumbnails = booleanPreferencesKey("seekbar_thumbnails")
     val seekbarChapters = booleanPreferencesKey("seekbar_chapters")
     val rotateToFullscreen = booleanPreferencesKey("rotate_fullscreen")
@@ -323,6 +325,7 @@ fun Preferences.toSettings(): AppSettings {
         voiceOverLanguage = this[K.voiceOverLanguage] ?: d.voiceOverLanguage,
         voiceOverRate = this[K.voiceOverRate] ?: d.voiceOverRate,
         voiceOverOriginalVolume = this[K.voiceOverOriginalVolume] ?: d.voiceOverOriginalVolume,
+        voiceOverAdaptiveRate = this[K.voiceOverAdaptiveRate] ?: d.voiceOverAdaptiveRate,
         seekbarThumbnails = this[K.seekbarThumbnails] ?: d.seekbarThumbnails,
         seekbarChapters = this[K.seekbarChapters] ?: d.seekbarChapters,
         rotateToFullscreen = this[K.rotateToFullscreen] ?: d.rotateToFullscreen,

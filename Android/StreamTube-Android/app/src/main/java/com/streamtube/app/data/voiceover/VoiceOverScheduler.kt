@@ -14,6 +14,13 @@ interface SpeechEngine {
 
     /** Stops the current utterance, if any. */
     fun stop()
+
+    /**
+     * The speech rate that would fit [text] into a [slotMs] window, 1.0 when
+     * the engine cannot predict (no calibration data yet). Engines calibrate
+     * from their own measured synthesis speed.
+     */
+    fun estimateRate(text: String, slotMs: Long): Float = 1f
 }
 
 /**
@@ -27,6 +34,8 @@ class VoiceOverScheduler(
     private val engine: SpeechEngine,
     private val rate: Float,
     private val duckVolume: Float,
+    /** Fit each phrase into its slot by raising/lowering the rate (0.75-1.5x). */
+    private val adaptiveRate: Boolean = true,
 ) {
     /**
      * Index of the cue whose window covers [positionMs]: the last cue that
@@ -61,6 +70,7 @@ class VoiceOverScheduler(
     ): Unit = coroutineScope {
         var activeIdx = -1
         var speakJob: Job? = null
+        var lastBeat = 0L
         try {
             while (coroutineContext.isActive) {
                 if (!playing()) {
@@ -76,7 +86,14 @@ class VoiceOverScheduler(
                 }
                 val pos = position()
                 val idx = cueIndexAt(cues, pos)
+                if (System.currentTimeMillis() - lastBeat > 3000) {
+                    lastBeat = System.currentTimeMillis()
+                    android.util.Log.d("VoiceOver", "sched: pos=$pos idx=$idx active=$activeIdx speaking=${speakJob?.isActive == true} stale=${idx >= 0 && pos > cues[idx].endMs + END_SLOP_MS}")
+                }
                 if (idx != activeIdx) {
+                    if (speakJob?.isActive == true) {
+                        android.util.Log.w("VoiceOver", "interrupting an in-flight utterance (idx $activeIdx -> $idx)")
+                    }
                     speakJob?.cancel()
                     engine.stop()
                     duck(1f)
@@ -86,9 +103,10 @@ class VoiceOverScheduler(
                     // the middle of a pause) stays silent: a translation far
                     // behind the picture confuses more than it helps.
                     if (cue != null && pos <= cue.endMs + END_SLOP_MS) {
+                        android.util.Log.d("VoiceOver", "speaking cue $idx at pos=$pos (rate=${cueRate(cues, idx)}): ${cue.text.take(50)}")
                         duck(duckVolume)
                         speakJob = launch {
-                            val ok = engine.speak(cue.text, rate)
+                            val ok = engine.speak(cue.text, cueRate(cues, idx))
                             duck(1f)
                             if (!ok) delay(SPEAK_RETRY_BACKOFF_MS)
                         }
@@ -103,7 +121,25 @@ class VoiceOverScheduler(
         }
     }
 
+    /**
+     * The rate for cue [idx]: the manual setting times the engine's
+     * slot-fitting estimate. The slot runs to the next cue's start (the
+     * original speaker's pause is spare room for the translation); the last
+     * cue gets its own span plus a tail.
+     */
+    private fun cueRate(cues: List<VoiceOverCue>, idx: Int): Float {
+        val cue = cues[idx]
+        val next = cues.getOrNull(idx + 1)
+        val slot = (next?.startMs ?: cue.endMs + TAIL_MS) - cue.startMs
+        val fit = if (adaptiveRate) engine.estimateRate(cue.text, slot.coerceAtLeast(MIN_SLOT_MS)) else 1f
+        return (fit * rate).coerceIn(MIN_RATE, MAX_RATE)
+    }
+
     private companion object {
+        const val MIN_SLOT_MS = 500L
+        const val TAIL_MS = 3000L
+        const val MIN_RATE = 0.75f
+        const val MAX_RATE = 1.5f
         const val POLL_MS = 100L
         /** A cue started this long ago is still worth speaking after a seek. */
         const val END_SLOP_MS = 1500L

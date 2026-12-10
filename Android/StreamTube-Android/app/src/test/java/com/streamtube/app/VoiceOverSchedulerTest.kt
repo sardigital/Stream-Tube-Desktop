@@ -11,15 +11,21 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 
 /**
  * The scheduler decides which phrase is spoken when. Driven by a fake engine
  * and a scripted clock: cue selection, ducking, seeks and pauses.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class VoiceOverSchedulerTest {
     private class FakeEngine : SpeechEngine {
         val spoken = mutableListOf<String>()
+        val rates = mutableListOf<Float>()
+        var estimate: Float = 1f
+        override fun estimateRate(text: String, slotMs: Long): Float = estimate
         @Volatile var hang = false
         @Volatile var speakMs = 0L
         var stops = 0
@@ -29,6 +35,7 @@ class VoiceOverSchedulerTest {
 
         override suspend fun speak(text: String, rate: Float): Boolean {
             spoken += text
+            rates += rate
             val latch = CompletableDeferred<Unit>()
             pending += latch
             if (hang) {
@@ -107,6 +114,33 @@ class VoiceOverSchedulerTest {
         advanceTimeBy(500)
         assertEquals(0, engine.spoken.size)
         assertTrue("no ducking below full volume without speech", duck.none { it < 1f })
+        job.cancel()
+    }
+
+    @Test
+    fun adaptiveRateFitsThePhraseIntoTheSlot() = runTest {
+        val engine = FakeEngine().apply { estimate = 1.25f; speakMs = 50 }
+        val duck = mutableListOf<Float>()
+        val job = launch {
+            VoiceOverScheduler(engine, rate = 1f, duckVolume = 0.3f, adaptiveRate = true)
+                .run(cues, { 100L }, { true }, duck::add)
+        }
+        advanceTimeBy(400)
+        // slot of cue 0 = 4000 ms; estimate 1.25 * manual 1.0
+        assertEquals(listOf(1.25f), engine.rates)
+        job.cancel()
+    }
+
+    @Test
+    fun fixedRateStaysConstantWhenAdaptiveIsOff() = runTest {
+        val engine = FakeEngine().apply { estimate = 1.25f; speakMs = 50 }
+        val duck = mutableListOf<Float>()
+        val job = launch {
+            VoiceOverScheduler(engine, rate = 1f, duckVolume = 0.3f, adaptiveRate = false)
+                .run(cues, { 100L }, { true }, duck::add)
+        }
+        advanceTimeBy(400)
+        assertEquals(listOf(1f), engine.rates)
         job.cancel()
     }
 

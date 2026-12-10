@@ -89,4 +89,13 @@
                 android:resource="@xml/file_paths" />
         </provider>
     </application>
+
+    <!-- Package visibility (Android 11+): TextToSpeech binds a TTS engine's
+         service from another package; without this the engine is invisible
+         and init times out (AppsFilter BLOCKED). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
 </manifest>

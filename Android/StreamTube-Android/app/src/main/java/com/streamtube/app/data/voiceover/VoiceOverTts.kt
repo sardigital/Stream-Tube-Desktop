@@ -21,6 +21,14 @@ class VoiceOverTts(private val context: Context) : com.streamtube.app.data.voice
     private var tts: TextToSpeech? = null
     private var voiceLocale: Locale? = null
 
+    /**
+     * Synthesis speed of this voice at rate 1.0, chars per second, an EMA
+     * over measured utterances (initial guess: a typical Russian TTS voice).
+     * Feeds [estimateRate] — the adaptive speech rate.
+     */
+    var charsPerSecond: Double = 14.0
+        internal set
+
     /** The locale actually synthesized (from the selected voice), for tests and UI. */
     val locale: Locale? get() = voiceLocale
 
@@ -32,6 +40,13 @@ class VoiceOverTts(private val context: Context) : com.streamtube.app.data.voice
         .setUsage(AudioAttributes.USAGE_MEDIA)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
+
+    private companion object {
+        /** EMA weight for the chars-per-second calibration. */
+        private const val CPS_EMA = 0.3
+        private const val MIN_RATE = 0.75f
+        private const val MAX_RATE = 1.5f
+    }
 
     /**
      * Picks an installed offline voice for [language] (a tag like "ru" or
@@ -62,7 +77,8 @@ class VoiceOverTts(private val context: Context) : com.streamtube.app.data.voice
         val ready = CompletableDeferred<Int>()
         val engine = TextToSpeech(context) { ready.complete(it) }
         try {
-            val status = withTimeoutOrNull(10_000) { ready.await() }
+            // first-ever bind on old/low-end devices can take well over 10 s
+        val status = withTimeoutOrNull(20_000) { ready.await() }
             if (status != TextToSpeech.SUCCESS) return false
             val voice = localVoice(engine.voices.orEmpty(), engine.defaultVoice, language)
             if (voice == null) {
@@ -98,8 +114,27 @@ class VoiceOverTts(private val context: Context) : com.streamtube.app.data.voice
             override fun onError(utteranceId: String?, errorCode: Int) { done.complete(false) }
             override fun onStop(utteranceId: String?, interrupted: Boolean) { done.complete(false) }
         })
-        if (engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) return false
-        return done.await()
+        val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+        if (queued != TextToSpeech.SUCCESS) {
+            android.util.Log.w("VoiceOver", "tts refused the utterance (${text.length} chars)")
+            return false
+        }
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val ok = done.await()
+        val durMs = android.os.SystemClock.elapsedRealtime() - startedAt
+        if (ok && durMs > 200) {
+            // normalize to rate 1.0: chars/s = len / (seconds / rate)
+            val cps = text.length / (durMs / 1000.0 / rate)
+            charsPerSecond = charsPerSecond * (1 - CPS_EMA) + cps * CPS_EMA
+        }
+        android.util.Log.d("VoiceOver", "tts spoke ${text.length} chars -> ok=$ok")
+        return ok
+    }
+
+    override fun estimateRate(text: String, slotMs: Long): Float {
+        if (charsPerSecond <= 0 || slotMs <= 0) return 1f
+        val expectedMs = text.length / charsPerSecond * 1000
+        return (expectedMs / slotMs).toFloat().coerceIn(MIN_RATE, MAX_RATE)
     }
 
     /** Stops the current utterance without shutting the engine down. */

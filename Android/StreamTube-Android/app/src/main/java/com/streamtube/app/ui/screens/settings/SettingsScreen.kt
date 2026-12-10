@@ -355,6 +355,7 @@ private fun voiceOverItems(s: AppSettings, e: SettingsEnv): List<PrefItem> = lis
         )
     },
     PrefItem.Choice("Target language", LANGUAGES.map { it.second }, idx(LANGUAGES, s.voiceOverLanguage), description = "What the dub speaks. Auto-generated captions are translated by YouTube.") { e.set(K.voiceOverLanguage, LANGUAGES[it].first) },
+    PrefItem.Toggle("Adaptive speech rate", "Fit each phrase into the speaker's timing", "Keep the speech rate constant", s.voiceOverAdaptiveRate) { e.set(K.voiceOverAdaptiveRate, it) },
     floatChoice("Speech rate", listOf(0.75f, 1f, 1.25f, 1.5f, 2f), s.voiceOverRate, { Format.speed(it) }) { e.set(K.voiceOverRate, it) },
     floatChoice("Original volume while speaking", listOf(0f, 0.15f, 0.3f, 0.5f, 0.75f, 1f), s.voiceOverOriginalVolume, { "${(it * 100).toInt()}%" }) { e.set(K.voiceOverOriginalVolume, it) },
 )
