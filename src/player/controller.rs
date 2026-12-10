@@ -160,6 +160,10 @@ pub struct Player {
     pub vot_audio: Option<String>,
     /// A translation request is in flight (spinner in the UI).
     pub vot_loading: bool,
+    /// Internal voice-over (device TTS reading the captions): the chosen
+    /// language while the dub runs, None otherwise.
+    pub narrator_lang: Option<String>,
+    narrator_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// "Stats for nerds" overlay
     pub show_stats: bool,
 }
@@ -372,6 +376,8 @@ impl Player {
             audio_track: None,
             vot_audio: None,
             vot_loading: false,
+            narrator_lang: None,
+            narrator_stop: None,
             show_stats: false,
         }
         .with_cx(cx)
@@ -1254,6 +1260,7 @@ impl Player {
         self.auto_crop = Default::default();
         self.channel_id = video.channel_id.clone();
         self.audio_track = None;
+        self.stop_narrator(cx);
         self.vot_audio = None;
         self.vot_loading = false;
         if let Some(old) = self.frame.take() {
@@ -1844,6 +1851,122 @@ impl Player {
         }
         let t = self.time;
         self.load_current(Some(t), true, cx);
+    }
+
+    /// Stops the internal voice-over: ends the narrator loop (it restores the
+    /// volume scale on exit), resets the pill.
+    pub fn stop_narrator(&mut self, cx: &mut Context<Self>) {
+        if let Some(stop) = self.narrator_stop.take() {
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(mpv) = self.mpv.as_ref() {
+                mpv.set_f64("volume-scale", 1.0);
+            }
+        }
+        if self.narrator_lang.take().is_some() {
+            cx.emit(PlayerEvent::VotChanged);
+        }
+    }
+
+    /// Internal voice-over: the device TTS reads the caption track of
+    /// `language` at the original speaker's timestamps. The engine (non-Send,
+    /// Rc-backed) lives entirely on the narrator thread; the readiness signal
+    /// (voice installed? captions fetched?) comes back through a oneshot.
+    pub fn start_narrator(&mut self, language: String, cx: &mut Context<Self>) {
+        let Some(streams) = self.streams.clone() else { return };
+        let Some(mpv) = self.ensure_mpv(cx) else { return };
+        let Some(track) = streams
+            .captions
+            .iter()
+            .find(|c| c.lang.to_ascii_lowercase().starts_with(&language.to_ascii_lowercase()))
+        else {
+            toast(cx, tf!("This video has no captions in {0}", language));
+            return;
+        };
+        if self.narrator_lang.is_some() {
+            self.stop_narrator(cx);
+        }
+        self.vot_loading = true;
+        cx.emit(PlayerEvent::VotChanged);
+        let serial = self.load_serial;
+        let track = track.clone();
+        let s = store::settings_snapshot();
+        let (rate, volume, adaptive) = (1.0f32, s.vot_original_volume as f32, true);
+        let (tx, rx) = futures::channel::oneshot::channel::<Result<String, String>>();
+        // detached deliberately: the narrator outlives this spawn by design
+        let _narrator_task = cx.spawn(async move |this, cx| {
+            // the blocking pool only spawns the narrator thread (the engine
+            // cannot cross threads) and hands back the readiness receiver
+            let rx = blocking(move || {
+                let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let (mpv2, stop2, tx2) = (mpv.clone(), stop.clone(), tx);
+                let lang2 = language.clone();
+                std::thread::Builder::new()
+                    .name("vot-narrator".into())
+                    .spawn(move || {
+                        let mut tts = match crate::api::tts_engine::TtsEngine::new() {
+                            Ok(t) => t,
+                            Err(e) => {
+                                let _ = tx2.send(Err(format!("{e}")));
+                                return;
+                            }
+                        };
+                        match tts.set_language(&lang2) {
+                            Ok(true) => {}
+                            Ok(false) => {
+                                let _ = tx2.send(Err(format!("No installed TTS voice for \"{lang2}\". Install a voice for it in the system TTS settings.")));
+                                return;
+                            }
+                            Err(e) => {
+                                let _ = tx2.send(Err(format!("{e}")));
+                                return;
+                            }
+                        }
+                        let cues = match crate::api::narrator::fetch_cues(&track) {
+                            Ok(c) => c,
+                            Err(e) => {
+                                let _ = tx2.send(Err(format!("{e:#}")));
+                                return;
+                            }
+                        };
+                        let _ = tx2.send(Ok(lang2));
+                        // mpv is Arc'd: one clone per closure (each is moved)
+                        let (mpv_pos, mpv_play, mpv_duck) = (mpv2.clone(), mpv2.clone(), mpv2.clone());
+                        crate::api::narrator::run(
+                            cues,
+                            &mut tts,
+                            stop2,
+                            rate,
+                            adaptive,
+                            move || volume,
+                            move || (mpv_pos.get_f64("time-pos").unwrap_or(0.0) * 1000.0) as i64,
+                            move || !mpv_play.get_flag("pause").unwrap_or(true),
+                            &mut move |v| mpv_duck.set_f64("volume-scale", v as f64),
+                        );
+                    })
+                    .ok();
+                rx
+            })
+            .await;
+            // oneshot: Err = the sender dropped (the thread died), Ok = its verdict
+            let outcome = rx.await.unwrap_or(Err("narrator thread died".into()));
+            let _ = this.update(cx, |p, cx| {
+                p.vot_loading = false;
+                cx.emit(PlayerEvent::VotChanged);
+                if p.load_serial != serial {
+                    // the video changed while starting: stop whatever started
+                    p.stop_narrator(cx);
+                    return;
+                }
+                match outcome {
+                    Ok(lang) => {
+                        p.narrator_lang = Some(lang);
+                        toast(cx, translate("Voice-over translation ready"));
+                        cx.emit(PlayerEvent::VotChanged);
+                    }
+                    Err(msg) => toast(cx, SharedString::from(msg)),
+                }
+            });
+        });
     }
 
     /// Voice-over translation via a vot backend: swaps the audio track for the

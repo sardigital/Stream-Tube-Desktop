@@ -53,6 +53,10 @@ pub struct Settings {
     // Voice-over translation (OpenAI-compatible dub service)
     /// Result language of the voice-over translation
     pub vot_reslang: String,
+    /// Internal voice-over (device TTS reads the caption tracks; no servers):
+    /// the voice-over pill opens the caption language picker instead of the
+    /// openai pipeline. Settings.json only for now.
+    pub vot_narrator: bool,
     /// Playback mode: "mix" (ducked original + translation on top, like the
     /// VOT extension) or "replace" (translation only)
     pub vot_mode: String,
@@ -249,6 +253,7 @@ impl Default for Settings {
             vot_reslang: "ru".into(),
             vot_mode: "mix".into(),
             vot_original_volume: 0.15,
+            vot_narrator: false,
             vot_openai_base: String::new(),
             vot_openai_key: String::new(),
             vot_openai_stt_model: "whisper-1".into(),

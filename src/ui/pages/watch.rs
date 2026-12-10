@@ -926,7 +926,7 @@ impl WatchPage {
                                 // voice-over translation: player state (off/loading/on),
                                 // a spinner replaces the icon while fetching
                                 let pl = crate::player::controller::player(cx).read(cx);
-                                let vot_on = pl.vot_audio.is_some();
+                                let vot_on = pl.vot_audio.is_some() || pl.narrator_lang.is_some();
                                 let vot_loading = pl.vot_loading;
                                 let player = crate::player::controller::player(cx);
                                 let p = pal(cx);
@@ -958,8 +958,31 @@ impl WatchPage {
                                     btn.child(icon("languages").size_4().text_color(if vot_on { p.link } else { p.text }))
                                         .child(label)
                                 };
-                                btn.on_click(move |_, _, cx| {
-                                    player.update(cx, |p, cx| p.toggle_vot(cx));
+                                btn.on_click(move |ev, window, cx| {
+                                    // internal TTS mode: the pill opens the caption
+                                    // language picker instead of the server pipeline
+                                    let s = store::settings_snapshot();
+                                    if s.vot_narrator {
+                                        let pl = player.read(cx);
+                                        let langs = pl
+                                            .streams
+                                            .as_ref()
+                                            .map(|st| st.captions.iter().map(|c| c.lang.clone()).collect::<Vec<_>>())
+                                            .unwrap_or_default();
+                                        if langs.is_empty() {
+                                            crate::ui::toast(cx, translate("This video has no captions"));
+                                            return;
+                                        }
+                                        let items = langs.into_iter().map(|lang| {
+                                            let player = player.clone();
+                                            crate::ui::app::MenuItem::new("languages", lang.clone(), move |_, cx: &mut App| {
+                                                player.update(cx, |p, cx| p.start_narrator(lang.clone(), cx));
+                                            })
+                                        }).collect::<Vec<_>>();
+                                        open_menu(ev.position(), items, window, cx);
+                                    } else {
+                                        player.update(cx, |p, cx| p.toggle_vot(cx));
+                                    }
                                 })
                             })
                             .child(

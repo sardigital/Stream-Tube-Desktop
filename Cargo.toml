@@ -33,6 +33,8 @@ sha1 = "0.11"
 # QuickJS, to solve the JavaScript challenges in YouTube stream URLs when no
 # Deno or Node.js is installed; see src/api/jsc.rs
 rquickjs = "0.14"
+tts = "0.26"
+regex = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # already in the tree through GPUI; used to hide the pointer with the player controls

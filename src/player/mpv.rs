@@ -804,6 +804,14 @@ impl Mpv {
         }
     }
 
+    pub fn get_flag(&self, name: &str) -> Option<bool> {
+        let (_, f) = lib().ok()?;
+        let n = CString::new(name).ok()?;
+        let mut v: c_int = 0;
+        let rc = unsafe { (f.get_property)(self.h.0, n.as_ptr(), MPV_FORMAT_FLAG, &mut v as *mut c_int as *mut c_void) };
+        (rc >= 0).then_some(v != 0)
+    }
+
     pub fn get_f64(&self, name: &str) -> Option<f64> {
         let (_, f) = lib().ok()?;
         let n = CString::new(name).ok()?;
