@@ -8,7 +8,6 @@ pub mod json;
 pub mod services;
 pub mod streams;
 pub mod types;
-pub mod vot;
 pub mod web;
 pub mod narrator;
 pub mod tts_engine;

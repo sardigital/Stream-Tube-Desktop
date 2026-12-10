@@ -285,6 +285,7 @@ mod quality_label_tests {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
+    Narrator,
     Main,
     Quality,
     Speed,
@@ -2466,6 +2467,8 @@ impl PlayerView {
 
     fn render_menu(&mut self, menu: Menu, cx: &mut Context<Self>) -> impl IntoElement {
         let pl = self.player.read(cx);
+            let narrator_langs: Vec<String> = pl.streams.as_ref().map(|st| st.captions.iter().map(|c| c.lang.clone()).collect::<Vec<_>>()).unwrap_or_default();
+            let narrating = pl.narrator_lang.clone();
         let row = |id: SharedString, icon_name: Option<&str>, label: String, value: Option<String>, active: bool| {
             div()
                 .id(id)
@@ -2581,32 +2584,38 @@ impl PlayerView {
                         let cur = pl.audio_track.clone().unwrap_or_else(|| translate("Default").into());
                         d.child(row("m-a".into(), Some("languages"), translate("Audio track").into(), Some(cur), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Audio); cx.notify() })))
                     })
-                    // voice-over translation gets its own main-menu item: most
-                    // videos have a single audio track and hide "Audio track"
+                    // internal voice-over: a menu item per caption language;
+                    // the checked row is the language currently spoken
                     .when(
-                        {
-                            let s = store::settings_snapshot();
-                            !s.vot_openai_base.trim().is_empty()
-                        },
+                        !narrator_langs.is_empty(),
                         |d| {
-                            let vot_on = pl.vot_audio.is_some();
-                            let vot_loading = pl.vot_loading;
-                            let cur = if vot_loading {
-                                translate("Loading…").to_string()
-                            } else if vot_on {
-                                translate("On").to_string()
-                            } else {
-                                translate("Off").to_string()
-                            };
-                            d.child(row("m-vot".into(), Some("languages"), translate("Voice-over translation").into(), Some(cur), vot_on).on_click(cx.listener(move |t, _, _, cx| {
-                                t.menu = None;
-                                t.player.update(cx, |p, cx| p.toggle_vot(cx));
+                            d.child(row("m-vot".into(), Some("languages"), translate("Voice-over").into(), Some(
+                                narrating.clone().unwrap_or_else(|| translate("Off").to_string()),
+                            ), narrating.is_some()).on_click(cx.listener(move |t, _, _, cx| {
+                                t.menu = Some(Menu::Narrator);
+                                cx.notify();
                             })))
                         },
                     )
                     .child(row("m-c".into(), Some("captions"), translate("Subtitles/CC").into(), Some(caption), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Captions); cx.notify() })))
                     .child(row("m-s".into(), Some("gauge"), translate("Playback speed").into(), Some(speed_label(speed)), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Speed); cx.notify() })))
                     .child(row("m-q".into(), Some("sliders-horizontal"), translate("Quality").into(), Some(q), false).on_click(cx.listener(|t, _, _, cx| { t.menu = Some(Menu::Quality); cx.notify() })));
+            }
+            Menu::Narrator => {
+                let langs = pl.streams.as_ref().map(|st| st.captions.iter().map(|c| c.lang.clone()).collect::<Vec<_>>()).unwrap_or_default();
+                let on = pl.narrator_lang.clone();
+                panel = panel.child(header("Voice-over", Menu::Main, cx));
+                for lang in langs {
+                    let on = on.as_deref() == Some(lang.as_str());
+                    panel = panel.child(
+                        row(SharedString::from(format!("vo-{lang}")), None, lang.clone(), None, on)
+                            .on_click(cx.listener(move |t, _, _, cx| {
+                                t.menu = None;
+                                let lang = lang.clone();
+                                t.player.update(cx, |p, cx| p.start_narrator(lang, cx));
+                            })),
+                    );
+                }
             }
             Menu::Quality => {
                 let cur = pl.quality;
