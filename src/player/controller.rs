@@ -162,6 +162,7 @@ pub struct Player {
     /// A narrator start is in flight (spinner in the UI).
     pub narrator_loading: bool,
     narrator_stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    narrator_interrupt: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// "Stats for nerds" overlay
     pub show_stats: bool,
 }
@@ -376,6 +377,7 @@ impl Player {
             narrator_lang: None,
             narrator_loading: false,
             narrator_stop: None,
+            narrator_interrupt: None,
             show_stats: false,
         }
         .with_cx(cx)
@@ -1777,9 +1779,14 @@ impl Player {
     pub fn stop_narrator(&mut self, cx: &mut Context<Self>) {
         if let Some(stop) = self.narrator_stop.take() {
             stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            if let Some(mpv) = self.mpv.as_ref() {
-                mpv.set_f64("volume-scale", 1.0);
-            }
+        }
+        if let Some(interrupt) = self.narrator_interrupt.take() {
+            // cut the in-flight utterance: the loop flag alone would let the
+            // previous video's phrase play on for its full duration
+            interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some(mpv) = self.mpv.as_ref() {
+            mpv.set_f64("volume-scale", 1.0);
         }
         if self.narrator_lang.take().is_some() {
             cx.emit(PlayerEvent::VotChanged);
@@ -1801,28 +1808,38 @@ impl Player {
             toast(cx, tf!("This video has no captions in {0}", language));
             return;
         };
-        if self.narrator_lang.is_some() {
-            self.stop_narrator(cx);
-        }
+        // always stop whatever narrator is running: a stale loop keeps reading
+        // the OLD video's cues over the new one
+        self.stop_narrator(cx);
+        crate::api::narrator::log(&format!("start: lang={language}"));
         self.narrator_loading = true;
         cx.emit(PlayerEvent::VotChanged);
         let serial = self.load_serial;
         let track = track.clone();
         let s = store::settings_snapshot();
         let (rate, volume, adaptive) = (1.0f32, s.vot_original_volume as f32, true);
+        // register the flags BEFORE spawning: stop_narrator must reach the
+        // loop at any moment, including while the thread is still starting
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let interrupt = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.narrator_stop = Some(stop.clone());
+        self.narrator_interrupt = Some(interrupt.clone());
         let (tx, rx) = futures::channel::oneshot::channel::<Result<String, String>>();
-        // detached deliberately: the narrator outlives this spawn by design
-        let _narrator_task = cx.spawn(async move |this, cx| {
+        // detached: the narrator outlives this spawn by design
+        cx.spawn(async move |this, cx| {
             // the blocking pool only spawns the narrator thread (the engine
             // cannot cross threads) and hands back the readiness receiver
+            crate::api::narrator::log("blocking pool entered");
             let rx = blocking(move || {
-                let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let (mpv2, stop2, tx2) = (mpv.clone(), stop.clone(), tx);
+                crate::api::narrator::log("narrator thread body entered");
+                let stop2 = stop;
+                let (mpv2, tx2) = (mpv.clone(), tx);
                 let lang2 = language.clone();
                 std::thread::Builder::new()
                     .name("vot-narrator".into())
                     .spawn(move || {
-                        let mut tts = match crate::api::tts_engine::TtsEngine::new() {
+                        crate::api::narrator::log("narrator thread spawned");
+                        let mut tts = match crate::api::tts_engine::TtsEngine::with_interrupt(interrupt) {
                             Ok(t) => t,
                             Err(e) => {
                                 let _ = tx2.send(Err(format!("{e}")));
@@ -1840,6 +1857,7 @@ impl Player {
                                 return;
                             }
                         }
+                        eprintln!("[narrator] fetching cues");
                         let cues = match crate::api::narrator::fetch_cues(&track) {
                             Ok(c) => c,
                             Err(e) => {
@@ -1847,9 +1865,11 @@ impl Player {
                                 return;
                             }
                         };
+                        eprintln!("[narrator] cues ready, entering the loop");
                         let _ = tx2.send(Ok(lang2));
                         // mpv is Arc'd: one clone per closure (each is moved)
-                        let (mpv_pos, mpv_play, mpv_duck) = (mpv2.clone(), mpv2.clone(), mpv2.clone());
+                        let (mpv_pos, mpv_play, mpv_duck, mpv_speed) =
+                            (mpv2.clone(), mpv2.clone(), mpv2.clone(), mpv2.clone());
                         crate::api::narrator::run(
                             cues,
                             &mut tts,
@@ -1860,9 +1880,12 @@ impl Player {
                             move || (mpv_pos.get_f64("time-pos").unwrap_or(0.0) * 1000.0) as i64,
                             move || !mpv_play.get_flag("pause").unwrap_or(true),
                             &mut move |v| mpv_duck.set_f64("volume-scale", v as f64),
+                            move || mpv_speed.get_f64("speed").unwrap_or(1.0) as f32,
                         );
                     })
+                    .inspect_err(|e| crate::api::narrator::log(&format!("thread spawn FAILED: {e}")))
                     .ok();
+                crate::api::narrator::log("blocking closure done");
                 rx
             })
             .await;
@@ -1872,8 +1895,9 @@ impl Player {
                 p.narrator_loading = false;
                 cx.emit(PlayerEvent::VotChanged);
                 if p.load_serial != serial {
-                    // the video changed while starting: stop whatever started
-                    p.stop_narrator(cx);
+                    // the video changed while starting: the new video's own
+                    // start already stopped this narrator — the flags now
+                    // belong to the current dub
                     return;
                 }
                 match outcome {
@@ -1885,7 +1909,8 @@ impl Player {
                     Err(msg) => toast(cx, SharedString::from(msg)),
                 }
             });
-        });
+        })
+        .detach();
     }
 
     pub fn available_qualities(&self) -> Vec<u32> {

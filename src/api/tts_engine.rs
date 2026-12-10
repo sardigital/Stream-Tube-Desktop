@@ -4,10 +4,12 @@
 //! measured utterances — the mirror of the Android VoiceOverTts.
 
 use anyhow::{anyhow, Result};
-use super::narrator::{MAX_RATE, MIN_RATE};
 
 pub struct TtsEngine {
     inner: tts::Tts,
+    /// set from another thread (video switch / dub stop): the wait loop in
+    /// [`speak`] interrupts the synthesis as soon as it sees it
+    interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// chars per second at rate 1.0, an EMA over measured utterances; feeds
     /// [`estimate_rate`] (initial guess: a typical system TTS voice)
     cps: f32,
@@ -24,8 +26,24 @@ impl TtsEngine {
         let backend = tts::Backends::SpeechDispatcher;
         #[cfg(not(any(windows, target_os = "linux")))]
         compile_error!("internal voice-over: unsupported platform (Windows or Linux required)");
+        crate::api::narrator::log(&format!("tts init (backend: {backend})"));
         let inner = tts::Tts::new(backend).map_err(|e| anyhow!("TTS engine init failed: {e}"))?;
-        Ok(Self { inner, cps: 14.0, voice_lang: String::new() })
+        crate::api::narrator::log(&format!("tts init ok"));
+        Ok(Self { inner, interrupt: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), cps: 14.0, voice_lang: String::new() })
+    }
+
+    /// The engine is created on the narrator thread with the interrupt handle
+    /// shared with the controller.
+    pub fn with_interrupt(interrupt: std::sync::Arc<std::sync::atomic::AtomicBool>) -> Result<Self> {
+        let mut e = TtsEngine::new()?;
+        e.interrupt = interrupt;
+        Ok(e)
+    }
+
+    /// Arms the interrupt: the current utterance is cut short and `speak`
+    /// returns false. Cleared automatically at the next speak.
+    pub fn interrupt(&self) {
+        self.interrupt.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// The best installed voice for `language` (a tag like "ru" or "en-US"):
@@ -55,9 +73,12 @@ impl TtsEngine {
             return Ok(true);
         }
         let voices = self.inner.voices().map_err(|e| anyhow!("TTS voices failed: {e}"))?;
+        crate::api::narrator::log(&format!("tts voices: {} installed, want {language}", voices.len()));
         let Some(voice) = Self::pick_voice(&voices, language) else {
+            crate::api::narrator::log(&format!("tts: no voice for {language}"));
             return Ok(false);
         };
+        crate::api::narrator::log(&format!("tts voice picked: {}", voice.name()));
         self.inner.set_voice(&voice).map_err(|e| anyhow!("TTS refused the voice: {e}"))?;
         self.voice_lang = base;
         Ok(true)
@@ -83,7 +104,9 @@ impl TtsEngine {
     /// Blocks until the utterance finishes (or `stop()` interrupts); measures
     /// the duration to recalibrate [`estimate_rate`].
     pub fn speak(&mut self, text: &str, rate: f32) -> bool {
+        crate::api::narrator::log(&format!("speak ({} chars, rate={rate:.2})", text.len()));
         self.set_rate_multiplier(rate);
+        self.interrupt.store(false, std::sync::atomic::Ordering::Relaxed);
         if self.inner.speak(text, true).is_err() {
             return false;
         }
@@ -91,6 +114,10 @@ impl TtsEngine {
         // worst case: a very slow voice at a small rate — bound the wait
         let limit = std::time::Duration::from_secs((text.len() as f64 / 6.0).ceil().max(5.0) as u64);
         while self.inner.is_speaking().unwrap_or(true) {
+            if self.interrupt.load(std::sync::atomic::Ordering::Relaxed) {
+                self.stop();
+                return false;
+            }
             if started.elapsed() > limit {
                 self.stop();
                 return false;
@@ -136,8 +163,8 @@ fn estimate_rate(cps: f32, text: &str, slot_ms: i64) -> f32 {
     if cps <= 0.0 || slot_ms <= 0 {
         return 1.0;
     }
-    let expected_ms = text.len() as f32 / cps * 1000.0;
-    (expected_ms / slot_ms as f32).clamp(MIN_RATE, MAX_RATE)
+    // the RAW ratio: the scheduler clamps against the playback speed
+    text.len() as f32 / cps * 1000.0 / slot_ms as f32
 }
 
 #[cfg(test)]
@@ -148,10 +175,10 @@ mod tests {
     fn estimate_rate_fits_the_phrase_into_the_slot() {
         // 98 chars at 14 cps = 7 s at rate 1 → 1.4 in a 5 s slot
         assert!((estimate_rate(14.0, &"x".repeat(98), 5000) - 1.4).abs() < 0.01);
-        // plenty of room: slow down (clamped)
-        assert_eq!(estimate_rate(14.0, &"x".repeat(98), 20000), MIN_RATE);
-        // hopeless: clamp at the ceiling
-        assert_eq!(estimate_rate(14.0, &"x".repeat(300), 5000), MAX_RATE);
+        // plenty of room: below 1.0, the scheduler floors it at the natural rate
+        assert!((estimate_rate(14.0, &"x".repeat(98), 20000) - 0.35).abs() < 0.01);
+        // hopeless: way above 1.0, the scheduler caps it
+        assert!(estimate_rate(14.0, &"x".repeat(300), 5000) > 3.0);
     }
 
     #[test]

@@ -7,6 +7,40 @@
 //! Android with logs where direct-track fetches succeed while tlang 429s).
 
 use anyhow::{anyhow, Context, Result};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Appends a line to vot-narrator.log next to the exe: the narrator runs on
+/// its own thread, and stderr pipes (PowerShell wraps them into error
+/// records) proved unreliable for following it.
+pub fn log(msg: &str) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let Some(dir) = exe.parent() else { return };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("vot-narrator.log")) {
+        use std::io::Write;
+        let _ = writeln!(f, "{stamp} {msg}");
+    }
+}
+
+/// Cooperative stop signal shared by the narrator thread.
+pub struct StopFlag(std::sync::Arc<AtomicBool>);
+impl StopFlag {
+    pub fn new() -> Self {
+        Self(std::sync::Arc::new(AtomicBool::new(false)))
+    }
+    pub fn stop(&self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+    pub fn stopped(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+    pub fn handle(&self) -> std::sync::Arc<AtomicBool> {
+        self.0.clone()
+    }
+}
 
 /// One spoken phrase, at the original speaker's timing.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,12 +55,15 @@ pub struct Cue {
 /// Downloads the caption track and parses it into cues. VTT first (what the
 /// player's CC path serves), json3 as the fallback.
 pub fn fetch_cues(track: &crate::api::types::CaptionTrack) -> Result<Vec<Cue>> {
+    eprintln!("[narrator] fetching track {} (auto={})", track.lang, track.auto);
     for url in [&track.url, track.json3_url.as_deref().unwrap_or_default()] {
         if url.is_empty() {
             continue;
         }
+        eprintln!("[narrator] GET {url}");
         let bytes = crate::api::http::get_bytes(url, &[])
             .with_context(|| format!("caption fetch failed: {url}"))?;
+        eprintln!("[narrator] fetched {} bytes", bytes.len());
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let cues = if text.contains("-->") { parse_vtt(&text) } else { parse_json3(&text) };
         if !cues.is_empty() {
@@ -141,8 +178,14 @@ pub trait SpeechEngine: Send {
     }
 }
 
-pub const MIN_RATE: f32 = 0.75;
-pub const MAX_RATE: f32 = 1.5;
+/// Never slower than the natural rate: a stretched narrator sounds worse
+/// than a phrase that runs a little into the pause. At a slowed-down video
+/// (0.75x) the real slots stretch and the phrase fits at the natural rate —
+/// still no stretching. The ceiling is absolute (intelligibility), but the
+/// fit scales with the playback speed: at 2x the original speaks twice as
+/// fast and the narrator has to keep up.
+pub const MIN_RATE: f32 = 1.0;
+pub const MAX_RATE: f32 = 2.0;
 const POLL_MS: u64 = 100;
 /// A cue started this long ago is still worth speaking after a seek.
 const END_SLOP_MS: i64 = 1500;
@@ -164,6 +207,7 @@ pub fn run(
     position: impl Fn() -> i64 + Send,
     playing: impl Fn() -> bool + Send,
     duck: &mut dyn FnMut(f32),
+    speed: impl Fn() -> f32 + Send,
 ) {
     use std::sync::atomic::Ordering;
     let mut active: usize = usize::MAX; // MAX = no cue
@@ -197,8 +241,14 @@ pub fn run(
                         .get(idx + 1)
                         .map_or(cue.end_ms + TAIL_MS, |n| n.start_ms - cue.start_ms)
                         .max(MIN_SLOT_MS);
-                    let fit = if adaptive { engine.estimate_rate(&cue.text, slot) } else { 1.0 };
-                    let cue_rate = (fit * rate).clamp(MIN_RATE, MAX_RATE);
+                    // real slots stretch/shrink with the playback speed: a 0.75x
+                    // video gives more real time, a 2x one less — the fit scales
+                    let fit = if adaptive {
+                        engine.estimate_rate(&cue.text, slot) * speed().max(0.1)
+                    } else {
+                        rate * speed().max(0.1)
+                    };
+                    let cue_rate = fit.clamp(MIN_RATE, MAX_RATE);
                     duck(duck_volume());
                     let ok = engine.speak(&cue.text, cue_rate);
                     duck(1.0);
@@ -314,6 +364,7 @@ mod tests {
                 { || 100 },
                 { || true },
                 &mut |v| d2.lock().unwrap().push(v),
+                { || 1.0 },
             )
         });
         // let the first cue speak, then stop the loop
