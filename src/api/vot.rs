@@ -8,22 +8,6 @@ use anyhow::{anyhow, Context, Result};
 use minimp3::Decoder as Mp3Decoder;
 use std::time::Duration;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
-/// The bridge kills a stuck vot-cli itself; this covers a hung or restarted
-/// bridge.
-const JOB_TIMEOUT: Duration = Duration::from_secs(300);
-
-fn agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(30)))
-            .http_status_as_error(false) // surface the server's error body ourselves
-            .build()
-            .new_agent()
-    })
-}
-
 /// Для openai-бэкенда: транскрипция длинных видео идёт минутами (whisper на
 /// CPU ~3× realtime), 30-секундный глобальный таймаут рвал её посреди работы.
 fn agent_long() -> &'static ureq::Agent {

@@ -1052,12 +1052,6 @@ pub fn progress_map() -> HashMap<String, (f64, f64)> {
         .collect()
 }
 
-/// A video counts as watched once 90% of its length has played. A video with
-/// no known length (a live stream, or metadata that never arrived) never does.
-pub fn is_watched(progress: f64, duration: f64) -> bool {
-    duration.is_finite() && duration > 0.0 && progress.is_finite() && progress >= duration * 0.9
-}
-
 /// IDs of watched videos, for "Remove watched" in the queue. Reading the
 /// history table can take a moment, so callers do this off the UI thread.
 pub fn watched_ids() -> HashSet<String> {
@@ -1889,26 +1883,6 @@ mod settings_tests {
         assert!(names.iter().any(|n| n.contains("damaged")), "the damaged file is kept: {names:?}");
         drop(c);
         let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod watched_tests {
-    use super::is_watched;
-
-    #[test]
-    fn ninety_percent_of_the_length_counts_as_watched() {
-        assert!(!is_watched(0.0, 600.0));
-        assert!(!is_watched(539.9, 600.0));
-        assert!(is_watched(540.0, 600.0));
-        assert!(is_watched(600.0, 600.0));
-    }
-
-    #[test]
-    fn an_unknown_length_never_counts_as_watched() {
-        assert!(!is_watched(120.0, 0.0));
-        assert!(!is_watched(120.0, f64::NAN));
-        assert!(!is_watched(f64::NAN, 600.0));
     }
 }
 
